@@ -1,8 +1,931 @@
 <script setup lang="ts">
-import ModuleBlueprintWorkspace from '../../core/ModuleBlueprintWorkspace.vue'
-import { moduleMeta } from './module.meta'
+import { computed, reactive, ref } from 'vue'
+import {
+  ArrowRightLeft,
+  Building2,
+  CalendarPlus,
+  Filter,
+  FolderPlus,
+  Layers,
+  Plus,
+  RotateCcw,
+  Search,
+  UserCheck,
+  UserPlus,
+  Users,
+} from 'lucide-vue-next'
+import type { SharedLeadSummary } from '../../shared/types'
+import { maskSensitiveText, notifyToast, useCrmStore } from '../../shared/crmSharedStore'
+import { CrmEmptyState, CrmPageHeader, CrmStatCard } from '../../shared/ui'
+import { useLeadsModuleStore } from './leadLocalStore'
+import LeadDetailDrawer from './components/LeadDetailDrawer.vue'
+import LeadConvertModal from './components/LeadConvertModal.vue'
+import LeadSegmentWorkspace from './components/LeadSegmentWorkspace.vue'
+
+const crm = useCrmStore()
+const leadsStore = useLeadsModuleStore()
+
+type SubView = 'directory' | 'segment_builder' | 'my_segments'
+const activeSubView = ref<SubView>('directory')
+
+type ScopeTab = 'mine' | 'all' | 'pool'
+const scopeTab = ref<ScopeTab>('mine')
+
+const filters = reactive({
+  keyword: '',
+  source: 'all',
+  country: 'all',
+  registerStatus: 'all',
+  mailStatus: 'all',
+})
+
+function resetFilters() {
+  filters.keyword = ''
+  filters.source = 'all'
+  filters.country = 'all'
+  filters.registerStatus = 'all'
+  filters.mailStatus = 'all'
+}
+
+const isAuditor = computed(() => crm.currentUser.value.role === 'auditor')
+
+// 统计指标（严格按人主档去重计数）
+const stats = computed(() => {
+  const all = crm.state.leads
+  const myName = crm.currentUser.value.name
+  return {
+    mine: all.filter((l) => l.ownerName === myName && !l.convertedCompanyId).length,
+    all: all.length,
+    pool: all.filter((l) => l.ownerName === null && !l.convertedCompanyId).length,
+    converted: all.filter((l) => Boolean(l.convertedCompanyId)).length,
+  }
+})
+
+const countryOptions = computed(() => {
+  const set = new Set(crm.state.leads.map((l) => l.country))
+  return Array.from(set)
+})
+
+const filteredLeads = computed(() => {
+  const myName = crm.currentUser.value.name
+  const q = filters.keyword.trim().toLowerCase()
+  return crm.state.leads.filter((lead) => {
+    if (scopeTab.value === 'mine') {
+      if (lead.ownerName !== myName || lead.convertedCompanyId) return false
+    } else if (scopeTab.value === 'pool') {
+      if (lead.ownerName !== null || lead.convertedCompanyId) return false
+    }
+
+    if (filters.source !== 'all' && lead.source !== filters.source) return false
+    if (filters.country !== 'all' && lead.country !== filters.country) return false
+    if (filters.registerStatus !== 'all' && lead.registerStatus !== filters.registerStatus) return false
+    if (filters.mailStatus !== 'all' && lead.mailStatus !== filters.mailStatus) return false
+
+    if (q) {
+      const profile = leadsStore.getLeadProfile(lead)
+      const hit =
+        lead.name.toLowerCase().includes(q) ||
+        lead.leadCode.toLowerCase().includes(q) ||
+        lead.companyName.toLowerCase().includes(q) ||
+        lead.interestedMaterial.toLowerCase().includes(q) ||
+        profile.tags.some((t) => t.toLowerCase().includes(q))
+      if (!hit) return false
+    }
+    return true
+  })
+})
+
+// 多选与另存为固定客群
+const selectedIds = ref<string[]>([])
+const allVisibleSelected = computed(
+  () => filteredLeads.value.length > 0 && filteredLeads.value.every((l) => selectedIds.value.includes(l.id))
+)
+
+function toggleSelectAll() {
+  if (allVisibleSelected.value) {
+    selectedIds.value = []
+  } else {
+    selectedIds.value = filteredLeads.value.map((l) => l.id)
+  }
+}
+
+function toggleSelect(id: string) {
+  if (selectedIds.value.includes(id)) {
+    selectedIds.value = selectedIds.value.filter((x) => x !== id)
+  } else {
+    selectedIds.value.push(id)
+  }
+}
+
+const selectedLeads = computed(() =>
+  crm.state.leads.filter((l) => selectedIds.value.includes(l.id))
+)
+
+function saveSelectedAsStaticSegment() {
+  if (selectedLeads.value.length === 0) return
+  leadsStore.saveLeadSegmentAndExecute({
+    name: `手选固定线索客群 (${selectedLeads.value.length}人 · ${new Date().toISOString().slice(5, 10)})`,
+    segmentType: 'static',
+    matchLogic: 'all',
+    conditions: [],
+    targetLeads: selectedLeads.value,
+    visibility: '本人可见',
+    executeAction: '仅保存',
+  })
+  selectedIds.value = []
+  activeSubView.value = 'my_segments'
+}
+
+function batchScheduleFirstContact() {
+  if (selectedLeads.value.length === 0) return
+  leadsStore.saveLeadSegmentAndExecute({
+    name: `批量首联任务批次 (${selectedLeads.value.length}人)`,
+    segmentType: 'static',
+    matchLogic: 'all',
+    conditions: [],
+    targetLeads: selectedLeads.value,
+    visibility: '本人可见',
+    executeAction: '批量安排首联',
+  })
+  selectedIds.value = []
+}
+
+// 抽屉与转化弹窗
+const activeLeadForDrawer = ref<SharedLeadSummary | null>(null)
+const activeLeadForConvert = ref<SharedLeadSummary | null>(null)
+
+function handleConverted(companyId: string) {
+  activeLeadForConvert.value = null
+  activeLeadForDrawer.value = null
+  crm.openCompanyDrawer(companyId)
+}
+
+// 新建个人线索弹窗
+const showCreateModal = ref(false)
+const createForm = reactive({
+  name: '',
+  companyName: '',
+  title: 'Procurement Manager',
+  country: '美国',
+  city: '',
+  interestedMaterial: '废铜',
+  source: '展会' as SharedLeadSummary['source'],
+  campaignOrSession: '2026 ISRI 金属回收展',
+  inviterName: crm.currentUser.value.name,
+  inviterDept: crm.currentUser.value.department,
+  email: '',
+  phone: '',
+  whatsapp: '',
+  assignToMe: true,
+  tagsText: '废铜, 重点跟进',
+})
+
+const duplicateEmailHint = computed(() => {
+  const email = createForm.email.trim().toLowerCase()
+  if (!email) return null
+  return crm.state.leads.find(
+    (l) => leadsStore.getLeadProfile(l).email.trim().toLowerCase() === email
+  )
+})
+
+function submitCreateLead() {
+  if (!createForm.name.trim() || !createForm.companyName.trim()) {
+    notifyToast('请填写联系人姓名与所属公司名称', 'warning')
+    return
+  }
+  const tags = createForm.tagsText
+    .split(/[,，]/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+  const created = leadsStore.createNewLead({
+    name: createForm.name,
+    companyName: createForm.companyName,
+    title: createForm.title,
+    country: createForm.country,
+    city: createForm.city,
+    interestedMaterial: createForm.interestedMaterial,
+    source: createForm.source,
+    campaignOrSession: createForm.campaignOrSession,
+    inviterName: createForm.inviterName,
+    inviterDept: createForm.inviterDept,
+    email: createForm.email,
+    phone: createForm.phone,
+    whatsapp: createForm.whatsapp,
+    assignToMe: createForm.assignToMe,
+    tags,
+  })
+  showCreateModal.value = false
+  createForm.name = ''
+  createForm.companyName = ''
+  createForm.email = ''
+  createForm.phone = ''
+  createForm.whatsapp = ''
+  activeLeadForDrawer.value = created
+}
 </script>
 
 <template>
-  <ModuleBlueprintWorkspace :meta="moduleMeta" folder-path="src/modules/05-leads/" />
+  <div class="lm-page">
+    <!-- 顶部标准页头 -->
+    <CrmPageHeader
+      code="05"
+      title="线索库"
+      subtitle="按自然人独立建档去重（单位：人，绝不与公司客户家数相加）；认领/分配后保留在库进入「我的线索」，支持按人建群邀约与一键转为公司客户。"
+    >
+      <template #badges>
+        <span class="crm-badge crm-badge-brand">负责人：肖楠</span>
+        <span class="crm-badge crm-badge-teal">当前视角：{{ crm.currentUser.value.name }}</span>
+      </template>
+      <template #actions>
+        <div class="lm-subview-tabs">
+          <button :class="{ active: activeSubView === 'directory' }" @click="activeSubView = 'directory'">
+            <Users :size="14" />
+            线索台账
+          </button>
+          <button :class="{ active: activeSubView === 'segment_builder' }" @click="activeSubView = 'segment_builder'">
+            <Filter :size="14" />
+            线索客群构建
+          </button>
+          <button :class="{ active: activeSubView === 'my_segments' }" @click="activeSubView = 'my_segments'">
+            <Layers :size="14" />
+            我的客群 ({{ leadsStore.localState.segments.length }})
+          </button>
+        </div>
+        <button
+          v-if="!isAuditor"
+          class="crm-btn crm-btn-primary"
+          @click="showCreateModal = true"
+        >
+          <Plus :size="15" />
+          新建个人线索
+        </button>
+      </template>
+    </CrmPageHeader>
+
+    <!-- 客群子视图 -->
+    <LeadSegmentWorkspace
+      v-if="activeSubView !== 'directory'"
+      :mode="activeSubView === 'segment_builder' ? 'builder' : 'my_segments'"
+      @switch-mode="(m) => (activeSubView = m === 'builder' ? 'segment_builder' : 'my_segments')"
+      @open-lead="(l) => (activeLeadForDrawer = l)"
+    />
+
+    <!-- 主台账视图 -->
+    <template v-else>
+      <!-- 核心统计卡（双计数原则：按人去重） -->
+      <section class="lm-stats-grid">
+        <CrmStatCard
+          label="我的线索（已认领未转化）"
+          :value="stats.mine"
+          unit="人"
+          hint="认领或分配后在库持续跟进"
+          tone="brand"
+          clickable
+          :active="scopeTab === 'mine'"
+          @click="scopeTab = 'mine'"
+        />
+        <CrmStatCard
+          label="所有线索（按人主档去重）"
+          :value="stats.all"
+          unit="人"
+          hint="含已转化溯源，同司可保留多人"
+          clickable
+          :active="scopeTab === 'all'"
+          @click="scopeTab = 'all'"
+        />
+        <CrmStatCard
+          label="线索公海（待认领）"
+          :value="stats.pool"
+          unit="人"
+          hint="普通销售认领前联系方式脱敏"
+          tone="teal"
+          clickable
+          :active="scopeTab === 'pool'"
+          @click="scopeTab = 'pool'"
+        />
+        <CrmStatCard
+          label="已转为公司客户（溯源）"
+          :value="stats.converted"
+          unit="人"
+          hint="保留原线索编号与历史传承"
+          clickable
+          @click="scopeTab = 'all'"
+        />
+      </section>
+
+      <!-- 范围切换 + 筛选工具条 -->
+      <section class="crm-card lm-toolbar-card">
+        <div class="lm-scope-row">
+          <div class="lm-scope-tabs">
+            <button :class="{ active: scopeTab === 'mine' }" @click="scopeTab = 'mine'">
+              我的线索 <span>{{ stats.mine }}</span>
+            </button>
+            <button :class="{ active: scopeTab === 'all' }" @click="scopeTab = 'all'">
+              所有线索 <span>{{ stats.all }}</span>
+            </button>
+            <button :class="{ active: scopeTab === 'pool' }" @click="scopeTab = 'pool'">
+              线索公海（可认领） <span>{{ stats.pool }}</span>
+            </button>
+          </div>
+
+          <div v-if="selectedIds.length > 0" class="lm-batch-bar">
+            <span>已选 <strong>{{ selectedIds.length }}</strong> 人</span>
+            <button class="crm-btn crm-btn-soft crm-btn-sm" @click="saveSelectedAsStaticSegment">
+              <FolderPlus :size="13" />
+              另存为固定客群
+            </button>
+            <button
+              v-if="!isAuditor"
+              class="crm-btn crm-btn-primary crm-btn-sm"
+              @click="batchScheduleFirstContact"
+            >
+              <CalendarPlus :size="13" />
+              批量安排首联
+            </button>
+          </div>
+        </div>
+
+        <div class="lm-filter-row">
+          <div class="lm-search-wrap">
+            <Search :size="14" class="lm-search-icon" />
+            <input
+              v-model="filters.keyword"
+              class="crm-input lm-search-input"
+              placeholder="搜索姓名、线索编号、公司名、关注废料或标签..."
+            />
+          </div>
+          <select v-model="filters.source" class="crm-select">
+            <option value="all">全部首次来源</option>
+            <option value="展会">展会</option>
+            <option value="官网">官网</option>
+            <option value="公开名录">公开名录</option>
+            <option value="社媒">社媒</option>
+          </select>
+          <select v-model="filters.country" class="crm-select">
+            <option value="all">全部国家/地区</option>
+            <option v-for="c in countryOptions" :key="c" :value="c">{{ c }}</option>
+          </select>
+          <select v-model="filters.registerStatus" class="crm-select">
+            <option value="all">全部注册状态</option>
+            <option value="未注册">未注册</option>
+            <option value="已注册">已注册</option>
+          </select>
+          <select v-model="filters.mailStatus" class="crm-select">
+            <option value="all">全部邮箱状态</option>
+            <option value="可发送">可发送</option>
+            <option value="已退订">已退订</option>
+            <option value="退信">退信</option>
+          </select>
+          <button class="crm-btn crm-btn-outline crm-btn-sm" @click="resetFilters">
+            <RotateCcw :size="13" />
+            重置
+          </button>
+        </div>
+      </section>
+
+      <!-- 线索列表 -->
+      <section class="crm-card">
+        <CrmEmptyState
+          v-if="filteredLeads.length === 0"
+          title="当前视图暂无符合条件的线索"
+          description="可切换「所有线索」或「线索公海」认领新线索，或点击右上角新建个人线索。"
+        >
+          <template #actions>
+            <button class="crm-btn crm-btn-outline" @click="scopeTab = 'pool'">查看线索公海</button>
+            <button class="crm-btn crm-btn-primary" @click="resetFilters">重置筛选条件</button>
+          </template>
+        </CrmEmptyState>
+
+        <div v-else class="crm-table-wrap">
+          <table class="crm-table">
+            <thead>
+              <tr>
+                <th style="width: 36px;">
+                  <input type="checkbox" :checked="allVisibleSelected" @change="toggleSelectAll" />
+                </th>
+                <th>个人档案（姓名 / 编号 / 完整度）</th>
+                <th>所属公司 & 国家</th>
+                <th>多渠道采集归因</th>
+                <th>关注品类 & 注册状态</th>
+                <th>联系方式（脱敏校验）</th>
+                <th>归属 / 负责人</th>
+                <th style="text-align: right;">操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="lead in filteredLeads" :key="lead.id">
+                <td>
+                  <input
+                    type="checkbox"
+                    :checked="selectedIds.includes(lead.id)"
+                    @change="toggleSelect(lead.id)"
+                  />
+                </td>
+                <td>
+                  <div class="lm-person-cell" @click="activeLeadForDrawer = lead">
+                    <div class="lm-person-title">
+                      <strong>{{ lead.name }}</strong>
+                      <span class="lm-code">{{ lead.leadCode }}</span>
+                    </div>
+                    <div class="lm-person-sub">{{ lead.title }} · 资料完整度 {{ leadsStore.getLeadProfile(lead).profileCompleteness }}%</div>
+                    <div class="lm-tags-mini">
+                      <span
+                        v-for="tag in leadsStore.getLeadProfile(lead).tags.slice(0, 3)"
+                        :key="tag"
+                        class="lm-mini-tag"
+                      >
+                        {{ tag }}
+                      </span>
+                    </div>
+                  </div>
+                </td>
+                <td>
+                  <div class="lm-comp-cell">
+                    <strong>{{ lead.companyName }}</strong>
+                    <span class="lm-sub-txt">{{ lead.country }} · {{ leadsStore.getLeadProfile(lead).city }}</span>
+                    <button
+                      v-if="lead.convertedCompanyId"
+                      class="lm-link-btn"
+                      @click="crm.openCompanyDrawer(lead.convertedCompanyId)"
+                    >
+                      <Building2 :size="12" />
+                      打开公司 360 档案
+                    </button>
+                  </div>
+                </td>
+                <td>
+                  <div class="lm-attr-cell">
+                    <span class="crm-badge crm-badge-neutral">{{ leadsStore.getLeadProfile(lead).attribution.firstSource }}</span>
+                    <span class="lm-sub-txt">{{ leadsStore.getLeadProfile(lead).attribution.campaignOrSession }}</span>
+                    <span class="lm-sub-txt">邀请人：{{ leadsStore.getLeadProfile(lead).attribution.inviterName }}</span>
+                  </div>
+                </td>
+                <td>
+                  <div class="lm-mat-cell">
+                    <strong>{{ lead.interestedMaterial }}</strong>
+                    <div class="lm-badge-row">
+                      <span
+                        class="crm-badge"
+                        :class="lead.registerStatus === '已注册' ? 'crm-badge-teal' : 'crm-badge-warning'"
+                      >
+                        {{ lead.registerStatus }}
+                      </span>
+                      <span
+                        v-if="leadsStore.getLeadProfile(lead).platform.syncStatus === 'anomaly'"
+                        class="crm-badge crm-badge-info"
+                      >
+                        同步异常保护
+                      </span>
+                    </div>
+                  </div>
+                </td>
+                <td>
+                  <div class="lm-contact-cell">
+                    <span>
+                      {{ maskSensitiveText(leadsStore.getLeadProfile(lead).email, leadsStore.shouldMaskLeadForUser(lead, crm.currentUser.value)) }}
+                    </span>
+                    <span class="lm-sub-txt">
+                      {{ maskSensitiveText(leadsStore.getLeadProfile(lead).phone, leadsStore.shouldMaskLeadForUser(lead, crm.currentUser.value)) }}
+                    </span>
+                    <span
+                      class="crm-badge"
+                      :class="lead.mailStatus === '可发送' ? 'crm-badge-teal' : 'crm-badge-danger'"
+                    >
+                      {{ lead.mailStatus }}
+                    </span>
+                  </div>
+                </td>
+                <td>
+                  <span v-if="lead.convertedCompanyId" class="crm-badge crm-badge-info">已转客户 ({{ lead.ownerName }})</span>
+                  <span v-else-if="lead.ownerName === crm.currentUser.value.name" class="crm-badge crm-badge-brand">
+                    <UserCheck :size="12" />
+                    我 ({{ lead.ownerName }})
+                  </span>
+                  <span v-else-if="lead.ownerName === null" class="crm-badge crm-badge-warning">线索公海</span>
+                  <span v-else class="crm-badge crm-badge-neutral">{{ lead.ownerName }}</span>
+                </td>
+                <td style="text-align: right;">
+                  <div class="lm-row-actions">
+                    <button class="crm-btn crm-btn-outline crm-btn-sm" @click="activeLeadForDrawer = lead">
+                      详情
+                    </button>
+                    <button
+                      v-if="lead.ownerName === null && !isAuditor && !lead.convertedCompanyId"
+                      class="crm-btn crm-btn-primary crm-btn-sm"
+                      @click="leadsStore.claimLeadFromPool(lead.id)"
+                    >
+                      <UserPlus :size="13" />
+                      认领
+                    </button>
+                    <button
+                      v-else-if="!lead.convertedCompanyId && !isAuditor"
+                      class="crm-btn crm-btn-teal crm-btn-sm"
+                      @click="activeLeadForConvert = lead"
+                    >
+                      <ArrowRightLeft :size="13" />
+                      转客户
+                    </button>
+                  </div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </template>
+
+    <!-- 新建个人线索弹窗 -->
+    <div v-if="showCreateModal" class="lm-modal-backdrop" @click.self="showCreateModal = false">
+      <div class="lm-modal crm-card">
+        <header class="lm-modal-head">
+          <div>
+            <h3>新建个人线索（多渠道采集与归因）</h3>
+            <p>按自然人独立建档，自动记录首次来源、展会场次与邀请人</p>
+          </div>
+          <button class="crm-btn crm-btn-outline crm-btn-sm" @click="showCreateModal = false">关闭</button>
+        </header>
+        <div class="lm-modal-body">
+          <div class="lm-form-grid">
+            <div>
+              <label class="lm-label">联系人姓名 *</label>
+              <input v-model="createForm.name" class="crm-input lm-full" placeholder="如：David Wilson" />
+            </div>
+            <div>
+              <label class="lm-label">所属公司名称 *</label>
+              <input v-model="createForm.companyName" class="crm-input lm-full" placeholder="如：Apex Scrap Metals" />
+            </div>
+            <div>
+              <label class="lm-label">职位</label>
+              <input v-model="createForm.title" class="crm-input lm-full" />
+            </div>
+            <div>
+              <label class="lm-label">国家 / 地区</label>
+              <input v-model="createForm.country" class="crm-input lm-full" />
+            </div>
+            <div>
+              <label class="lm-label">工作邮箱</label>
+              <input v-model="createForm.email" class="crm-input lm-full" placeholder="name@company.com" />
+              <span v-if="duplicateEmailHint" class="lm-dup-warn">
+                邮箱查重提示：已存在相同邮箱线索「{{ duplicateEmailHint.name }}」({{ duplicateEmailHint.leadCode }})
+              </span>
+            </div>
+            <div>
+              <label class="lm-label">联系电话 / WhatsApp</label>
+              <input v-model="createForm.phone" class="crm-input lm-full" placeholder="+1-..." />
+            </div>
+            <div>
+              <label class="lm-label">关注品类</label>
+              <input v-model="createForm.interestedMaterial" class="crm-input lm-full" placeholder="如：废铜 / HDPE" />
+            </div>
+            <div>
+              <label class="lm-label">首次来源</label>
+              <select v-model="createForm.source" class="crm-select lm-full">
+                <option value="展会">展会</option>
+                <option value="官网">官网</option>
+                <option value="公开名录">公开名录</option>
+                <option value="社媒">社媒</option>
+              </select>
+            </div>
+            <div class="lm-col-2">
+              <label class="lm-label">具体场次 / 渠道明细</label>
+              <input v-model="createForm.campaignOrSession" class="crm-input lm-full" />
+            </div>
+            <div>
+              <label class="lm-label">邀请人</label>
+              <input v-model="createForm.inviterName" class="crm-input lm-full" />
+            </div>
+            <div>
+              <label class="lm-label">自定义标签（逗号分隔）</label>
+              <input v-model="createForm.tagsText" class="crm-input lm-full" />
+            </div>
+          </div>
+          <label class="lm-check">
+            <input v-model="createForm.assignToMe" type="checkbox" />
+            <span>直接归入「我的线索」并自动生成首联日程（取消勾选则放入「线索公海」）</span>
+          </label>
+        </div>
+        <footer class="lm-modal-foot">
+          <button class="crm-btn crm-btn-outline" @click="showCreateModal = false">取消</button>
+          <button class="crm-btn crm-btn-primary" @click="submitCreateLead">保存并建档</button>
+        </footer>
+      </div>
+    </div>
+
+    <!-- 360 线索详情抽屉 -->
+    <LeadDetailDrawer
+      v-if="activeLeadForDrawer"
+      :lead="activeLeadForDrawer"
+      @close="activeLeadForDrawer = null"
+      @open-convert="(l) => (activeLeadForConvert = l)"
+    />
+
+    <!-- 转为公司客户弹窗 -->
+    <LeadConvertModal
+      v-if="activeLeadForConvert"
+      :lead="activeLeadForConvert"
+      @close="activeLeadForConvert = null"
+      @converted="handleConverted"
+    />
+  </div>
 </template>
+
+<style scoped>
+.lm-page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.lm-subview-tabs {
+  display: inline-flex;
+  background: var(--crm-bg-subtle);
+  border: 1px solid var(--crm-border);
+  border-radius: var(--crm-radius-md);
+  padding: 3px;
+  gap: 3px;
+}
+
+.lm-subview-tabs button {
+  border: none;
+  background: transparent;
+  padding: 6px 12px;
+  border-radius: var(--crm-radius-sm);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--crm-text-secondary);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.lm-subview-tabs button.active {
+  background: #fff;
+  color: var(--crm-brand-active);
+  font-weight: 600;
+  box-shadow: var(--crm-shadow-xs);
+}
+
+.lm-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 12px;
+}
+
+@media (max-width: 1024px) {
+  .lm-stats-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+
+.lm-toolbar-card {
+  padding: 14px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.lm-scope-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.lm-scope-tabs {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.lm-scope-tabs button {
+  border: 1px solid var(--crm-border);
+  background: #fff;
+  padding: 6px 14px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--crm-text-secondary);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.lm-scope-tabs button span {
+  font-size: 11.5px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--crm-bg-hover);
+}
+
+.lm-scope-tabs button.active {
+  border-color: var(--crm-brand-border);
+  background: var(--crm-brand-soft);
+  color: var(--crm-brand-active);
+  font-weight: 600;
+}
+
+.lm-batch-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--crm-text-secondary);
+}
+
+.lm-filter-row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.lm-search-wrap {
+  position: relative;
+  flex: 1;
+  min-width: 220px;
+}
+
+.lm-search-icon {
+  position: absolute;
+  left: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--crm-text-muted);
+}
+
+.lm-search-input {
+  width: 100%;
+  padding-left: 32px;
+}
+
+.lm-person-cell {
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.lm-person-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.lm-person-title strong {
+  color: var(--crm-brand-active);
+  font-size: 13.5px;
+}
+
+.lm-code {
+  font-family: var(--crm-font-mono);
+  font-size: 11.5px;
+  color: var(--crm-text-muted);
+}
+
+.lm-person-sub, .lm-sub-txt {
+  font-size: 12px;
+  color: var(--crm-text-muted);
+}
+
+.lm-tags-mini {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+  margin-top: 2px;
+}
+
+.lm-mini-tag {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--crm-bg-subtle);
+  border: 1px solid var(--crm-border);
+  color: var(--crm-text-secondary);
+}
+
+.lm-comp-cell, .lm-attr-cell, .lm-mat-cell, .lm-contact-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.lm-badge-row {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.lm-link-btn {
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: var(--crm-brand);
+  font-size: 12px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  width: fit-content;
+}
+
+.lm-link-btn:hover {
+  text-decoration: underline;
+}
+
+.lm-row-actions {
+  display: inline-flex;
+  gap: 6px;
+  justify-content: flex-end;
+}
+
+.lm-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 95;
+  background: rgba(15, 23, 42, 0.45);
+  display: grid;
+  place-items: center;
+  padding: 20px;
+}
+
+.lm-modal {
+  width: min(640px, 100%);
+  max-height: 90vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.lm-modal-head {
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--crm-border);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.lm-modal-head h3 {
+  font-size: 15.5px;
+  font-weight: 650;
+}
+
+.lm-modal-head p {
+  font-size: 12.5px;
+  color: var(--crm-text-muted);
+  margin-top: 3px;
+}
+
+.lm-modal-body {
+  padding: 16px 20px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.lm-form-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.lm-col-2 {
+  grid-column: span 2;
+}
+
+.lm-label {
+  display: block;
+  font-size: 12px;
+  color: var(--crm-text-secondary);
+  margin-bottom: 4px;
+}
+
+.lm-full {
+  width: 100%;
+}
+
+.lm-dup-warn {
+  display: block;
+  margin-top: 4px;
+  font-size: 11.5px;
+  color: var(--crm-danger);
+}
+
+.lm-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--crm-text);
+}
+
+.lm-modal-foot {
+  padding: 14px 20px;
+  border-top: 1px solid var(--crm-border);
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  background: var(--crm-bg-subtle);
+}
+</style>
