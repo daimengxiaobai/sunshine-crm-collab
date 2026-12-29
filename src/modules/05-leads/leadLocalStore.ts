@@ -1,6 +1,7 @@
 import { reactive } from 'vue'
 import type { SharedLeadSummary, StaffMember } from '../../shared/types'
 import { formatNowTimestamp, notifyToast, pushBusEvent, useCrmStore } from '../../shared/crmSharedStore'
+import { ApiError, getAuthToken, isApiMode, leadsApi, segmentsApi } from '../../shared/api'
 import type {
   LeadEnrichedProfile,
   LeadFilterField,
@@ -566,12 +567,64 @@ function loadLocalLeadsState(): LocalLeadsPersistedState {
 
 const localState = reactive<LocalLeadsPersistedState>(loadLocalLeadsState())
 
+const apiMode = isApiMode()
+
+function handleLeadApiError(err: unknown, fallback = '后端请求失败') {
+  if (err instanceof ApiError) notifyToast(err.message || fallback, 'warning')
+  else if (err instanceof Error) notifyToast(err.message || fallback, 'warning')
+  else notifyToast(fallback, 'warning')
+}
+
 function saveLocalState() {
-  if (typeof window === 'undefined') return
+  if (apiMode || typeof window === 'undefined') return
   try {
     window.localStorage.setItem(LOCAL_LEADS_STORAGE_KEY, JSON.stringify(localState))
   } catch {
     // ignore
+  }
+}
+
+async function syncLeadSegmentsFromApi() {
+  if (!apiMode || !getAuthToken()) return
+  try {
+    const list = await segmentsApi.list('lead')
+    if (Array.isArray(list)) {
+      localState.segments = list.map((dto: any) => ({
+        id: dto.id,
+        name: dto.name,
+        segmentType: dto.segmentType === 'static' ? 'static' : 'dynamic',
+        matchLogic: dto.matchLogic === 'any' ? 'any' : 'all',
+        conditions: (dto.conditions || []).map((c: any, idx: number) => ({
+          id: `lc-${idx}`,
+          field: c.field,
+          operator: c.operator,
+          value: c.value,
+        })),
+        staticLeadIds: Array.isArray(dto.staticTargetIds) ? dto.staticTargetIds : [],
+        visibility: dto.visibility === '本人可见' ? '本人可见' : '授权团队',
+        ownerName: dto.ownerName || '',
+        createdAt: String(dto.createTime || '').replace('T', ' ').slice(0, 16),
+        updatedAt: String(dto.updateTime || '').replace('T', ' ').slice(0, 16),
+        batches: (dto.batches || []).map((b: any) => ({
+          batchId: b.batchId,
+          executedAt: String(b.executedAt || '').replace('T', ' ').slice(0, 16),
+          actionType: b.actionType || '仅保存',
+          matchedCount: b.snapshotCount ?? 0,
+          dedupedDeliverableCount: b.deliverableMailCount ?? 0,
+          sentCount: b.sentMailCount ?? 0,
+          deliveredCount: b.deliveredCount ?? 0,
+          bouncedCount: b.bouncedCount ?? 0,
+          repliedCount: b.repliedCount ?? 0,
+          registeredCount: b.convertedCount ?? 0,
+          newTasksCreated: b.newTasksCreated ?? 0,
+          reusedTasksCount: b.existingTasksReused ?? 0,
+          snapshotLeadIds: [],
+          nextAdvice: b.nextStepAdvice || '',
+        })),
+      }))
+    }
+  } catch {
+    // keep existing segments if offline
   }
 }
 
@@ -582,11 +635,15 @@ export function useLeadsModuleStore() {
 
   if (!initialized) {
     initialized = true
-    EXTRA_SEED_LEADS.forEach((seed) => {
-      if (!crm.state.leads.some((l) => l.id === seed.id)) {
-        crm.state.leads.push({ ...seed })
-      }
-    })
+    if (apiMode) {
+      void syncLeadSegmentsFromApi()
+    } else {
+      EXTRA_SEED_LEADS.forEach((seed) => {
+        if (!crm.state.leads.some((l) => l.id === seed.id)) {
+          crm.state.leads.push({ ...seed })
+        }
+      })
+    }
   }
 
   function getLeadProfile(lead: SharedLeadSummary): LeadEnrichedProfile {
@@ -683,6 +740,16 @@ export function useLeadsModuleStore() {
   }
 
   function claimLeadFromPool(leadId: string) {
+    if (apiMode) {
+      void leadsApi
+        .claim(leadId)
+        .then(async () => {
+          await crm.syncFromBackend()
+          notifyToast('已认领公海线索并同步至后端，首联日程已写入 My工作台！')
+        })
+        .catch((err) => handleLeadApiError(err, '认领公海线索失败'))
+      return
+    }
     if (crm.currentUser.value.role === 'auditor') {
       notifyToast('权限拦截：审核岗仅查阅审批，不可认领公海线索', 'warning')
       return
@@ -733,6 +800,16 @@ export function useLeadsModuleStore() {
   }
 
   function assignOrTransferLead(leadId: string, newOwnerName: string, reason: string) {
+    if (apiMode) {
+      void leadsApi
+        .assign(leadId, { newOwnerName, reason })
+        .then(async () => {
+          await crm.syncFromBackend()
+          notifyToast(`已将线索分配给 ${newOwnerName}（后端已同步移交未结待办）！`)
+        })
+        .catch((err) => handleLeadApiError(err, '分配或转交线索失败'))
+      return
+    }
     if (crm.currentUser.value.role === 'auditor') {
       notifyToast('权限拦截：审核岗不可分配或转交线索', 'warning')
       return
@@ -826,6 +903,33 @@ export function useLeadsModuleStore() {
     const leadCode = `LD-2026-${Math.floor(450 + Math.random() * 500)}`
     const ownerName = payload.assignToMe && crm.currentUser.value.role !== 'auditor' ? crm.currentUser.value.name : null
 
+    if (apiMode) {
+      void leadsApi
+        .create({
+          name: payload.name.trim(),
+          companyName: payload.companyName.trim(),
+          title: payload.title.trim() || '采购负责人',
+          country: payload.country,
+          city: payload.city.trim() || '-',
+          interestedMaterial: payload.interestedMaterial.trim() || '废铜',
+          source: payload.source,
+          campaignOrSession: payload.campaignOrSession.trim() || `${payload.source}渠道录入`,
+          inviterName: payload.inviterName.trim() || crm.currentUser.value.name,
+          inviterDept: payload.inviterDept.trim() || crm.currentUser.value.department,
+          email: payload.email.trim(),
+          phone: payload.phone.trim(),
+          whatsapp: payload.whatsapp?.trim(),
+          linkedin: payload.linkedin?.trim(),
+          assignToMe: payload.assignToMe,
+          tags: payload.tags,
+        })
+        .then(async () => {
+          await crm.syncFromBackend()
+          notifyToast(`已新建线索「${payload.name.trim()}」并写入后端数据库！`)
+        })
+        .catch((err) => handleLeadApiError(err, '新建线索失败'))
+    }
+
     const newLead: SharedLeadSummary = {
       id,
       leadCode,
@@ -839,6 +943,10 @@ export function useLeadsModuleStore() {
       ownerName,
       mailStatus: payload.email.trim() ? '可发送' : '退信',
       createdAt: nowStr.slice(0, 10),
+    }
+
+    if (apiMode) {
+      return newLead
     }
 
     crm.state.leads.unshift(newLead)
@@ -930,6 +1038,24 @@ export function useLeadsModuleStore() {
     nextTaskDate?: string
     nextTaskTime?: string
   }) {
+    if (apiMode) {
+      void leadsApi
+        .followUp(params.leadId, {
+          category: params.category,
+          direction: params.direction,
+          title: params.title,
+          summary: params.summary,
+          nextTaskTitle: params.nextTaskTitle,
+          nextTaskDate: params.nextTaskDate,
+          nextTaskTime: params.nextTaskTime,
+        })
+        .then(async () => {
+          await crm.syncFromBackend()
+          notifyToast('已登记线索跟进并同步至后端与工作台！')
+        })
+        .catch((err) => handleLeadApiError(err, '登记线索跟进失败'))
+      return
+    }
     const lead = crm.state.leads.find((l) => l.id === params.leadId)
     if (!lead) return
     if (!canEditLeadForUser(lead, crm.currentUser.value)) {
@@ -992,6 +1118,9 @@ export function useLeadsModuleStore() {
     const profile = getLeadProfile(lead)
     if (!profile.tags.includes(clean)) {
       profile.tags.push(clean)
+      if (apiMode) {
+        void leadsApi.updateTags(leadId, profile.tags).catch((err) => handleLeadApiError(err, '更新标签失败'))
+      }
       saveLocalState()
       notifyToast(`已添加标签「${clean}」`)
     }
@@ -1002,6 +1131,9 @@ export function useLeadsModuleStore() {
     if (!lead) return
     const profile = getLeadProfile(lead)
     profile.tags = profile.tags.filter((t) => t !== tag)
+    if (apiMode) {
+      void leadsApi.updateTags(leadId, profile.tags).catch((err) => handleLeadApiError(err, '移除标签失败'))
+    }
     saveLocalState()
   }
 
@@ -1014,6 +1146,25 @@ export function useLeadsModuleStore() {
     visibility: '本人可见' | '授权团队'
     executeAction: '仅保存' | '注册邀约邮件' | '批量安排首联'
   }): LeadSegment | null {
+    if (apiMode) {
+      void segmentsApi
+        .execute({
+          targetType: 'lead',
+          name: params.name.trim(),
+          segmentType: params.segmentType,
+          matchLogic: params.matchLogic,
+          conditions: params.conditions.map((c) => ({ field: c.field, operator: c.operator, value: c.value })),
+          staticTargetIds: params.segmentType === 'static' ? params.targetLeads.map((l) => l.id) : [],
+          visibility: params.visibility,
+          actionType: params.executeAction,
+        })
+        .then(async () => {
+          await Promise.all([crm.syncFromBackend(), syncLeadSegmentsFromApi()])
+          notifyToast(`线索客群「${params.name.trim()}」已在后端执行完成！`)
+        })
+        .catch((err) => handleLeadApiError(err, '执行线索客群失败'))
+      return null
+    }
     if (crm.currentUser.value.role === 'auditor') {
       notifyToast('权限拦截：审核岗不可发起客群邀约或批量派单', 'warning')
       return null
@@ -1148,6 +1299,16 @@ export function useLeadsModuleStore() {
   }
 
   function refreshDynamicLeadSegment(segId: string) {
+    if (apiMode) {
+      void segmentsApi
+        .refresh(segId)
+        .then(async () => {
+          await syncLeadSegmentsFromApi()
+          notifyToast('动态线索客群已在后端完成重算（已注册成员自动移出，不自动发信）', 'info')
+        })
+        .catch((err) => handleLeadApiError(err, '重算动态客群失败'))
+      return
+    }
     const seg = localState.segments.find((s) => s.id === segId)
     if (!seg || seg.segmentType !== 'dynamic') return
     const nextList = evaluateLeadSegment(seg.conditions, seg.matchLogic)
@@ -1169,6 +1330,25 @@ export function useLeadsModuleStore() {
     }
     setAsPrimary: boolean
   }): string | null {
+    if (apiMode) {
+      void leadsApi
+        .convert(params.leadId, {
+          mode: params.mode,
+          existingCompanyId: params.existingCompanyId,
+          setAsPrimary: params.setAsPrimary,
+          newCompanyName: params.newCompanyPayload?.name,
+          newCompanyCountry: params.newCompanyPayload?.country,
+          newCompanyCity: params.newCompanyPayload?.city,
+          newCompanyType: params.newCompanyPayload?.companyType,
+          newCompanyWebsite: params.newCompanyPayload?.website,
+        })
+        .then(async () => {
+          await crm.syncFromBackend()
+          notifyToast('线索已成功转化为公司客户，原编号、沟通记录与未结日程已由后端事务完整继承！')
+        })
+        .catch((err) => handleLeadApiError(err, '转化线索为公司客户失败'))
+      return params.existingCompanyId || null
+    }
     if (crm.currentUser.value.role === 'auditor') {
       notifyToast('权限拦截：审核岗不可执行线索转化操作', 'warning')
       return null

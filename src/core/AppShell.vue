@@ -13,12 +13,16 @@ import {
   PanelLeftClose, PanelLeftOpen, ChevronDown, RotateCcw, Link2,
   Sparkles,
   ChevronRight,
+  LogOut,
+  RefreshCw,
 } from 'lucide-vue-next'
 import { CRM_MODULES, getModuleById } from './moduleRegistry'
 import { notifyToast, useCrmStore } from '../shared/crmSharedStore'
+import { searchApi, setDataModeOverride } from '../shared/api'
 import type { ModuleId } from '../shared/types'
 import TeamProgressDrawer from './TeamProgressDrawer.vue'
 import ModuleErrorBoundary from './ModuleErrorBoundary.vue'
+import ApiLoginGate from './ApiLoginGate.vue'
 import CompanyDetailDrawer from '../modules/06-customers/CompanyDetailDrawer.vue'
 
 const moduleIcons = {
@@ -105,9 +109,14 @@ const flatSearchOptions = computed<SearchNavOption[]>(() => {
     })
   })
 
+  const seenKeys = new Set(list.map((x) => x.key))
+
   store.globalSearchResults.value.companies.forEach((comp) => {
+    const key = `comp-${comp.id}`
+    if (seenKeys.has(key)) return
+    seenKeys.add(key)
     list.push({
-      key: `comp-${comp.id}`,
+      key,
       group: '06 公司客户（按公司主档）',
       title: comp.name,
       meta: `${comp.companyCode} · ${comp.country} · ${comp.currentTier} · 负责人：${comp.ownerName || '公海'}`,
@@ -116,12 +125,43 @@ const flatSearchOptions = computed<SearchNavOption[]>(() => {
     })
   })
 
-  store.globalSearchResults.value.leads.forEach((lead) => {
+  serverSearchResults.value.companies.forEach((comp: any) => {
+    const key = `comp-${comp.id}`
+    if (seenKeys.has(key)) return
+    seenKeys.add(key)
     list.push({
-      key: `lead-${lead.id}`,
+      key,
+      group: '06 公司客户（后端实时检索）',
+      title: comp.name,
+      meta: `${comp.companyCode || ''} · ${comp.country || ''} · 负责人：${comp.ownerName || '公海'}`,
+      actionLabel: '打开 360 档案',
+      run: () => selectSearchCompany(comp.id),
+    })
+  })
+
+  store.globalSearchResults.value.leads.forEach((lead) => {
+    const key = `lead-${lead.id}`
+    if (seenKeys.has(key)) return
+    seenKeys.add(key)
+    list.push({
+      key,
       group: '05 线索库（按个人主档）',
       title: lead.name,
       meta: `${lead.companyName} · ${lead.interestedMaterial} · 负责人：${lead.ownerName || '公海'}`,
+      actionLabel: '跳转线索库',
+      run: () => selectSearchLead(),
+    })
+  })
+
+  serverSearchResults.value.leads.forEach((lead: any) => {
+    const key = `lead-${lead.id}`
+    if (seenKeys.has(key)) return
+    seenKeys.add(key)
+    list.push({
+      key,
+      group: '05 线索库（后端实时检索）',
+      title: lead.name,
+      meta: `${lead.companyName || ''} · ${lead.interestedMaterial || ''} · 负责人：${lead.ownerName || '公海'}`,
       actionLabel: '跳转线索库',
       run: () => selectSearchLead(),
     })
@@ -143,10 +183,31 @@ const groupedSearchSections = computed(() => {
   return groups
 })
 
+const serverSearchResults = ref<{ companies: any[]; leads: any[] }>({ companies: [], leads: [] })
+let searchDebounceTimer: ReturnType<typeof setTimeout> | null = null
+
 watch(
   () => store.globalSearchQuery.value,
-  () => {
+  (val) => {
     activeSearchIdx.value = 0
+    if (!store.apiMode || !store.isAuthenticated.value) return
+    const q = val.trim()
+    if (searchDebounceTimer) clearTimeout(searchDebounceTimer)
+    if (!q) {
+      serverSearchResults.value = { companies: [], leads: [] }
+      return
+    }
+    searchDebounceTimer = setTimeout(async () => {
+      try {
+        const res = await searchApi.globalSearch(q)
+        serverSearchResults.value = {
+          companies: Array.isArray(res?.companies) ? res.companies : [],
+          leads: Array.isArray(res?.leads) ? res.leads : [],
+        }
+      } catch {
+        serverSearchResults.value = { companies: [], leads: [] }
+      }
+    }, 240)
   }
 )
 
@@ -240,8 +301,14 @@ async function copyDeepLink() {
   notifyToast('已复制当前页面深链接（同事点开可直接定位到当前模块/档案）！', 'info')
 }
 
-onMounted(() => window.addEventListener('keydown', handleKeydown))
-onUnmounted(() => window.removeEventListener('keydown', handleKeydown))
+onMounted(() => {
+  window.addEventListener('keydown', handleKeydown)
+  void store.bootstrapApiSession()
+})
+onUnmounted(() => {
+  window.removeEventListener('keydown', handleKeydown)
+  if (searchDebounceTimer) clearTimeout(searchDebounceTimer)
+})
 </script>
 
 <template>
@@ -399,14 +466,37 @@ onUnmounted(() => window.removeEventListener('keydown', handleKeydown))
           <strong class="collab-count" title="7 人协作进展 · 底座已就绪">{{ completedModulesCount }} / 7</strong>
         </button>
 
+        <button
+          v-if="store.apiMode"
+          type="button"
+          class="api-status-pill"
+          :title="store.signalRConnected.value ? '已连接 .NET 8 API 与 SignalR 实时推送，点击手动刷新' : '已连接 .NET 8 API，SignalR 重连中，点击手动刷新'"
+          @click="store.syncFromBackend()"
+        >
+          <span class="api-dot" :class="{ online: store.signalRConnected.value }"></span>
+          <RefreshCw :size="13" :class="{ spinning: store.apiSyncing.value }" />
+          <span>{{ store.signalRConnected.value ? 'API · SignalR 实时' : 'API 已连接' }}</span>
+        </button>
+
+        <button
+          v-else
+          type="button"
+          class="api-status-pill mock-mode"
+          title="当前处于本地 Mock 演示模式，点击切换至真实 .NET 8 后端联调"
+          @click="setDataModeOverride('api')"
+        >
+          <span>离线 Mock · 切真实 API</span>
+        </button>
+
         <div class="role-switcher">
           <span class="avatar">{{ store.currentUser.value.name.slice(0, 1) }}</span>
           <div class="account">
             <strong>{{ store.currentUser.value.name }}</strong>
             <span>{{ store.currentUser.value.roleLabel }}</span>
           </div>
-          <ChevronDown :size="15" />
+          <ChevronDown v-if="!store.apiMode" :size="15" />
           <select
+            v-if="!store.apiMode"
             :value="store.currentUser.value.id"
             class="role-select"
             aria-label="切换登录账号与权限视角"
@@ -424,6 +514,17 @@ onUnmounted(() => window.removeEventListener('keydown', handleKeydown))
             </optgroup>
           </select>
         </div>
+
+        <button
+          v-if="store.apiMode && store.isAuthenticated.value"
+          type="button"
+          class="icon-pill api-logout-btn"
+          title="退出当前登录账号（注销服务端 JWT 会话）"
+          aria-label="退出登录"
+          @click="store.logoutFromApi()"
+        >
+          <LogOut :size="15" />
+        </button>
       </div>
     </header>
 
@@ -503,6 +604,9 @@ onUnmounted(() => window.removeEventListener('keydown', handleKeydown))
 
     <!-- 7 人团队协作进度与 GitHub 同步指南抽屉 -->
     <TeamProgressDrawer v-if="showTeamDrawer" @close="showTeamDrawer = false" />
+
+    <!-- 真实后端 JWT 登录门禁 -->
+    <ApiLoginGate v-if="store.apiMode && !store.isAuthenticated.value" />
 
     <!-- 全局轻提示 Toast -->
     <transition name="toast-fade">
@@ -1066,5 +1170,47 @@ onUnmounted(() => window.removeEventListener('keydown', handleKeydown))
   .sidebar-nav { grid-template-columns: repeat(7, 1fr); }
   .nav-item { justify-content: center; padding: 0; }
   .shell-main { padding: 12px; }
+}
+.api-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid #d1fae5;
+  background: #ecfdf5;
+  color: #065f46;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.api-status-pill.mock-mode {
+  border-color: #fde68a;
+  background: #fffbeb;
+  color: #92400e;
+}
+.api-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #f59e0b;
+}
+.api-dot.online {
+  background: #10b981;
+  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.2);
+}
+.api-status-pill .spinning {
+  animation: crm-spin 0.9s linear infinite;
+}
+@keyframes crm-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+.api-logout-btn:hover {
+  color: #dc2626;
+  border-color: #fecaca;
+  background: #fef2f2;
 }
 </style>

@@ -22,6 +22,27 @@ import {
   STAFF_MEMBERS,
   moduleOwner,
 } from './mockSeedData'
+import {
+  ApiError,
+  authApi,
+  companiesApi,
+  getAuthToken,
+  isApiMode,
+  leadsApi,
+  segmentsApi,
+  setAuthToken,
+  setUnauthorizedHandler,
+  startCrmSignalR,
+  stopCrmSignalR,
+  tasksApi,
+} from './api'
+import {
+  mapCompanyDtoToAccount,
+  mapContactDto,
+  mapLeadDtoToSummary,
+  mapSegmentDtoToCompanySegment,
+  mapTaskDtoToShared,
+} from './api/apiMappers'
 
 /* ==========================================================================
    SUNSHINE CRM — 跨模块响应式状态与业务规则引擎
@@ -114,7 +135,8 @@ export function pushBusEvent(sourceModule: string, targetModules: string, actor:
   }
 }
 
-const persisted = loadPersistedSandbox()
+const apiMode = isApiMode()
+const persisted = apiMode ? null : loadPersistedSandbox()
 
 const activeModuleId = ref<ModuleId>('06-customers')
 const customersSubView = ref<'directory' | 'segment_builder' | 'my_segments'>('directory')
@@ -123,9 +145,48 @@ const currentUser = ref<StaffMember>(
   (persisted?.currentUserId && STAFF_MEMBERS.find((s) => s.id === persisted.currentUserId)) ||
     moduleOwner('06-customers')
 ) // 默认李志颖，刷新自动保留当前测试视角
+const staffList = reactive<StaffMember[]>([...STAFF_MEMBERS])
+const isAuthenticated = ref<boolean>(!apiMode || Boolean(getAuthToken()))
+const signalRConnected = ref<boolean>(false)
+const apiSyncing = ref<boolean>(false)
 const globalSearchQuery = ref('')
 const sandboxEditCount = ref<number>(persisted?.editCount || 0)
 const toastMessage = ref<{ text: string; type: 'success' | 'info' | 'warning' } | null>(null)
+
+function handleApiError(err: unknown, fallbackMsg = '后端请求失败'): void {
+  if (err instanceof ApiError) {
+    notifyToast(err.message || fallbackMsg, 'warning')
+  } else if (err instanceof Error) {
+    notifyToast(err.message || fallbackMsg, 'warning')
+  } else {
+    notifyToast(fallbackMsg, 'warning')
+  }
+}
+
+function mapBackendUserToStaff(u: {
+  id: string
+  name: string
+  department: string
+  role: StaffMember['role']
+  roleLabel: string
+}): StaffMember {
+  return {
+    id: u.id,
+    name: u.name,
+    department: u.department || '国际业务一部',
+    role: u.role,
+    roleLabel: u.roleLabel || u.role,
+  }
+}
+
+if (apiMode) {
+  setUnauthorizedHandler(() => {
+    isAuthenticated.value = false
+    signalRConnected.value = false
+    void stopCrmSignalR()
+    notifyToast('登录会话已过期或已被踢下线，请重新登录', 'warning')
+  })
+}
 
 function refreshAllCompanyDynamicDays(list: CompanyAccount[]) {
   list.forEach((c) => {
@@ -151,8 +212,214 @@ refreshAllCompanyDynamicDays(state.companies)
 let hydratingOrResetting = false
 let saveTimer: ReturnType<typeof setTimeout> | null = null
 
+async function syncFromBackend() {
+  if (!apiMode || !getAuthToken()) return
+  apiSyncing.value = true
+  try {
+    const taskScope = currentUser.value.role === 'manager' || currentUser.value.role === 'admin' ? 'team' : 'mine'
+    const [leadsRes, companiesRes, blacklistRes, tasksRes, segmentsRes, staffRes] = await Promise.allSettled([
+      leadsApi.query({ scope: 'all', pageSize: 200 }),
+      companiesApi.query({ scope: 'all', pageSize: 200 }),
+      companiesApi.query({ scope: 'blacklist', pageSize: 50 }),
+      tasksApi.query({ scope: taskScope, pageSize: 200 }),
+      segmentsApi.list('company'),
+      authApi.getStaff(),
+    ])
+
+    hydratingOrResetting = true
+    if (leadsRes.status === 'fulfilled' && leadsRes.value?.pageData?.items) {
+      state.leads = leadsRes.value.pageData.items.map(mapLeadDtoToSummary)
+    }
+
+    const existingMap = new Map(state.companies.map((c) => [c.id, c]))
+    const mergedCompanies = new Map<string, CompanyAccount>()
+    if (companiesRes.status === 'fulfilled' && Array.isArray(companiesRes.value?.items)) {
+      companiesRes.value.items.forEach((dto: any) => {
+        const mapped = mapCompanyDtoToAccount(dto, existingMap.get(dto.id))
+        mergedCompanies.set(mapped.id, mapped)
+      })
+    }
+    if (blacklistRes.status === 'fulfilled' && Array.isArray(blacklistRes.value?.items)) {
+      blacklistRes.value.items.forEach((dto: any) => {
+        const mapped = mapCompanyDtoToAccount(dto, existingMap.get(dto.id))
+        mergedCompanies.set(mapped.id, mapped)
+      })
+    }
+    if (mergedCompanies.size > 0) {
+      state.companies = Array.from(mergedCompanies.values())
+      refreshAllCompanyDynamicDays(state.companies)
+    }
+
+    if (tasksRes.status === 'fulfilled' && Array.isArray(tasksRes.value?.items)) {
+      state.tasks = tasksRes.value.items.map(mapTaskDtoToShared)
+    }
+
+    if (segmentsRes.status === 'fulfilled' && Array.isArray(segmentsRes.value)) {
+      state.companySegments = segmentsRes.value.map(mapSegmentDtoToCompanySegment)
+    }
+
+    if (staffRes.status === 'fulfilled' && Array.isArray(staffRes.value) && staffRes.value.length > 0) {
+      staffList.splice(0, staffList.length, ...staffRes.value.map(mapBackendUserToStaff))
+    }
+  } finally {
+    hydratingOrResetting = false
+    apiSyncing.value = false
+  }
+}
+
+async function loadCompanyDetailFromApi(companyId: string) {
+  if (!apiMode || !getAuthToken()) return
+  try {
+    const detail = await companiesApi.getDetail(companyId)
+    if (!detail) return
+    const idx = state.companies.findIndex((c) => c.id === companyId)
+    const base = mapCompanyDtoToAccount(detail, idx >= 0 ? state.companies[idx] : undefined)
+    if (Array.isArray(detail.contacts)) {
+      base.contacts = detail.contacts.map(mapContactDto)
+    }
+    if (Array.isArray(detail.membershipPeriods)) {
+      base.membershipPeriods = detail.membershipPeriods.map((m: any) => ({
+        id: m.id,
+        periodLabel: m.periodLabel || `${m.startDate} ~ ${m.endDate}`,
+        tier: m.tier || 'Basic',
+        grantType: m.grantType || 'paid_annual',
+        startDate: String(m.startDate || '').slice(0, 10),
+        endDate: String(m.endDate || '').slice(0, 10),
+        amountUsd: Number(m.amountUsd || 0),
+        status: m.status || 'active',
+        approverOrOrderNo: m.approverOrOrderNo || '-',
+      }))
+    }
+    if (Array.isArray(detail.deals)) {
+      base.deals = detail.deals.map((d: any) => ({
+        id: d.id,
+        title: d.title,
+        productTier: d.productTier || 'Gold',
+        estimatedAmountUsd: Number(d.estimatedAmountUsd || 0),
+        stage: d.stage || '初步接触',
+        expectedCloseDate: String(d.expectedCloseDate || '').slice(0, 10),
+        ownerName: d.ownerName || base.ownerName || '',
+        lostReason: d.lostReason ?? undefined,
+        recheckDate: d.recheckDate ?? undefined,
+      }))
+    }
+    if (detail.aiCredit) {
+      base.aiCredit = {
+        ...base.aiCredit,
+        suggestedGrade: detail.aiCredit.suggestedGrade || base.aiCredit.suggestedGrade,
+        confirmedGrade: detail.aiCredit.confirmedGrade || base.aiCredit.confirmedGrade,
+        confirmedBy: detail.aiCredit.confirmedBy ?? undefined,
+        confirmedAt: detail.aiCredit.confirmedAt ? String(detail.aiCredit.confirmedAt).slice(0, 10) : undefined,
+        reviewNote: detail.aiCredit.reviewNote ?? undefined,
+        platformActivityLevel: detail.aiCredit.platformActivityLevel || base.aiCredit.platformActivityLevel,
+        paymentIntentLevel: detail.aiCredit.paymentIntentLevel || base.aiCredit.paymentIntentLevel,
+        companyScale: detail.aiCredit.companyScale || base.aiCredit.companyScale,
+        importExportRecords: detail.aiCredit.importExportRecords || base.aiCredit.importExportRecords,
+        newsAndCompliance: detail.aiCredit.newsAndCompliance || base.aiCredit.newsAndCompliance,
+      }
+    }
+
+    hydratingOrResetting = true
+    if (idx >= 0) {
+      state.companies.splice(idx, 1, base)
+    } else {
+      state.companies.unshift(base)
+    }
+
+    if (Array.isArray(detail.timelineEvents)) {
+      const otherEvents = state.timelineEvents.filter((t) => t.companyId !== companyId)
+      const mappedEvents: TimelineEvent[] = detail.timelineEvents.map((ev: any) => ({
+        id: ev.id,
+        companyId: ev.companyId || companyId,
+        occurredAt: String(ev.occurredAt || '').replace('T', ' ').slice(0, 16),
+        category: ev.category || 'sales_comm',
+        direction: ev.direction || 'system',
+        actor: ev.actor || '系统',
+        contactName: ev.contactName ?? undefined,
+        title: ev.title || '',
+        summary: ev.summary || '',
+        obstacle: ev.obstacle ?? undefined,
+        nextPlan: ev.nextPlan ?? undefined,
+      }))
+      state.timelineEvents = [...mappedEvents, ...otherEvents]
+    }
+    hydratingOrResetting = false
+  } catch (err) {
+    handleApiError(err, '加载企业 360 档案失败')
+  }
+}
+
+function wireSignalR() {
+  if (!apiMode) return
+  void startCrmSignalR({
+    onStateChange: (connected) => {
+      signalRConnected.value = connected
+    },
+    onBusActivity: (payload) => {
+      pushBusEvent(
+        payload.sourceModule || '后端总线',
+        payload.targetModules || '全站',
+        payload.actor || '系统',
+        payload.summary || '收到实时业务事件'
+      )
+    },
+    onRoleAlert: (payload) => {
+      if (payload?.title || payload?.description) {
+        notifyToast(`实时提醒：${payload.title || payload.description}`, 'info')
+      }
+    },
+    onTaskUpdated: () => {
+      void syncFromBackend()
+    },
+  })
+}
+
+async function loginWithApi(username: string, password: string) {
+  const res = await authApi.login(username, password)
+  setAuthToken(res.accessToken)
+  currentUser.value = mapBackendUserToStaff(res.user)
+  isAuthenticated.value = true
+  await syncFromBackend()
+  wireSignalR()
+  notifyToast(`欢迎回来，${res.user.name}（${res.user.roleLabel}）！已连接 .NET 8 后端`, 'success')
+}
+
+async function logoutFromApi() {
+  try {
+    if (getAuthToken()) {
+      await authApi.logout()
+    }
+  } catch {
+    // ignore network error on logout
+  } finally {
+    setAuthToken(null)
+    isAuthenticated.value = false
+    signalRConnected.value = false
+    void stopCrmSignalR()
+    notifyToast('已安全退出登录', 'info')
+  }
+}
+
+async function bootstrapApiSession() {
+  if (!apiMode) return
+  if (!getAuthToken()) {
+    isAuthenticated.value = false
+    return
+  }
+  try {
+    const me = await authApi.me()
+    currentUser.value = mapBackendUserToStaff(me)
+    isAuthenticated.value = true
+    await syncFromBackend()
+    wireSignalR()
+  } catch {
+    setAuthToken(null)
+    isAuthenticated.value = false
+  }
+}
+
 function persistSandboxSnapshot(incrementEdit = false) {
-  if (typeof window === 'undefined' || hydratingOrResetting) return
+  if (apiMode || typeof window === 'undefined' || hydratingOrResetting) return
   if (incrementEdit) sandboxEditCount.value += 1
   if (saveTimer) clearTimeout(saveTimer)
   saveTimer = setTimeout(() => {
@@ -356,6 +623,9 @@ export function useCrmStore() {
   function openCompanyDrawer(companyId: string) {
     selectedCompanyIdForDrawer.value = companyId
     syncUrlHashState({ companyId })
+    if (apiMode) {
+      void loadCompanyDetailFromApi(companyId)
+    }
   }
 
   function closeCompanyDrawer() {
@@ -364,6 +634,11 @@ export function useCrmStore() {
   }
 
   function resetSandboxData() {
+    if (apiMode) {
+      void syncFromBackend()
+      notifyToast('已从 .NET 8 后端重新同步最新数据！', 'info')
+      return
+    }
     hydratingOrResetting = true
     const fresh = createInitialSandboxState()
     refreshAllCompanyDynamicDays(fresh.companies)
@@ -385,6 +660,10 @@ export function useCrmStore() {
   }
 
   function switchCurrentUser(staffId: string) {
+    if (apiMode) {
+      notifyToast('当前已启用真实 JWT 权限校验，请点击右上角「退出登录」切换其他账号登录', 'info')
+      return
+    }
     const target = STAFF_MEMBERS.find((s) => s.id === staffId)
     if (target) {
       currentUser.value = target
@@ -394,6 +673,19 @@ export function useCrmStore() {
 
   // 1. 会议手写核心修订：在客户库公海认领客户 -> 进入「我的客户」
   function claimCompanyFromPool(companyId: string) {
+    if (apiMode) {
+      void companiesApi
+        .claim(companyId)
+        .then(async () => {
+          await syncFromBackend()
+          if (selectedCompanyIdForDrawer.value === companyId) {
+            await loadCompanyDetailFromApi(companyId)
+          }
+          notifyToast('已成功认领公海客户并写入后端，首联日程已同步至 My工作台！')
+        })
+        .catch((err) => handleApiError(err, '认领公海客户失败'))
+      return
+    }
     if (currentUser.value.role === 'auditor') {
       notifyToast('权限拦截：审核岗仅查阅审批资料，不可认领公海客户（规划稿 P14）', 'warning')
       return
@@ -454,6 +746,24 @@ export function useCrmStore() {
     sourceSegmentId?: string
     sourceSegmentName?: string
   }): { created: boolean; task: SharedCrmTask } {
+    if (apiMode) {
+      void tasksApi
+        .upsert({
+          targetType: payload.targetType,
+          targetId: payload.targetId,
+          targetName: payload.targetName,
+          contactName: payload.contactName,
+          taskCategory: payload.taskCategory,
+          title: payload.title,
+          dueDate: payload.dueDate,
+          dueTime: payload.dueTime,
+          ownerName: payload.ownerName,
+          sourceSegmentId: payload.sourceSegmentId,
+          note: payload.note,
+        })
+        .then(() => syncFromBackend())
+        .catch((err) => handleApiError(err, '同步日程任务失败'))
+    }
     const existingOpen = state.tasks.find(
       (t) =>
         t.targetType === payload.targetType &&
@@ -479,6 +789,16 @@ export function useCrmStore() {
 
   // 改期只更新原任务并记录历史，不重复新建（PDF P8）
   function rescheduleTask(taskId: string, newDate: string, newTime: string, reason: string) {
+    if (apiMode) {
+      void tasksApi
+        .reschedule(taskId, { newDate, newTime, reason: reason || '客户时间调整' })
+        .then(async () => {
+          await syncFromBackend()
+          notifyToast(`已改期原任务至 ${newDate} ${newTime}（后端已留痕，未新建重复任务）`)
+        })
+        .catch((err) => handleApiError(err, '任务改期失败'))
+      return
+    }
     const task = state.tasks.find((t) => t.id === taskId)
     if (!task) return
     if (!task.rescheduleHistory) task.rescheduleHistory = []
@@ -498,6 +818,20 @@ export function useCrmStore() {
     conclusion: string,
     nextFollowUp?: { title: string; dueDate: string; dueTime: string }
   ) {
+    if (apiMode) {
+      void tasksApi
+        .complete(taskId, {
+          nextStatus: 'completed',
+          conclusion,
+          nextFollowUp: nextFollowUp?.title && nextFollowUp?.dueDate ? nextFollowUp : undefined,
+        })
+        .then(async () => {
+          await syncFromBackend()
+          notifyToast('任务已办结并回写后端客户档案时间线！')
+        })
+        .catch((err) => handleApiError(err, '办结任务失败'))
+      return
+    }
     const task = state.tasks.find((t) => t.id === taskId)
     if (!task) return
     task.status = 'completed'
@@ -543,6 +877,29 @@ export function useCrmStore() {
     obstacle?: string
     nextPlan?: string
   }) {
+    if (apiMode) {
+      void companiesApi
+        .followUp(params.companyId, {
+          contactName: params.contactName,
+          communicationMode: params.communicationMode,
+          channel: params.channel,
+          title: params.title,
+          summary: params.summary,
+          obstacle: params.obstacle,
+          nextPlan: params.nextPlan,
+        })
+        .then(async () => {
+          await syncFromBackend()
+          await loadCompanyDetailFromApi(params.companyId)
+          notifyToast(
+            params.communicationMode === 'inbound_effective'
+              ? '已记录客户实质回复（后端已同步更新最近联系与最近有效沟通时间）！'
+              : '已记录单向发信/外呼（后端仅更新最近联系时间）。'
+          )
+        })
+        .catch((err) => handleApiError(err, '登记公司跟进失败'))
+      return
+    }
     const comp = state.companies.find((c) => c.id === params.companyId)
     if (!comp) return
     if (!canEditCompanyForUser(comp, currentUser.value)) {
@@ -586,6 +943,17 @@ export function useCrmStore() {
 
   // 4. 手写批注重点：人工确认 AI 背调与信用评估等级（S / A / B / C）
   function confirmCompanyCreditGrade(companyId: string, grade: CreditGrade, note: string) {
+    if (apiMode) {
+      void companiesApi
+        .confirmCreditGrade(companyId, { grade, reviewNote: note })
+        .then(async () => {
+          await syncFromBackend()
+          await loadCompanyDetailFromApi(companyId)
+          notifyToast(`已确认企业信用评估等级为 ${grade} 级并写入后端！`)
+        })
+        .catch((err) => handleApiError(err, '确认信用评级失败'))
+      return
+    }
     const comp = state.companies.find((c) => c.id === companyId)
     if (!comp) return
     if (!canEditCompanyForUser(comp, currentUser.value)) {
@@ -624,6 +992,31 @@ export function useCrmStore() {
     manualContactMap?: Record<string, string>
     executeAction: 'save_only' | 'send_renewal_mail' | 'dispatch_followups'
   }): CompanySegment | null {
+    if (apiMode) {
+      const actionMap: Record<'save_only' | 'send_renewal_mail' | 'dispatch_followups', string> = {
+        save_only: '仅保存',
+        send_renewal_mail: '续费营销邮件',
+        dispatch_followups: '续费回访派单',
+      }
+      void segmentsApi
+        .execute({
+          targetType: 'company',
+          name: params.name,
+          segmentType: params.segmentType,
+          matchLogic: params.matchLogic,
+          conditions: params.conditions.map((c) => ({ field: c.field, operator: c.operator, value: c.value })),
+          staticTargetIds: params.segmentType === 'static' ? params.targetCompanies.map((c) => c.id) : [],
+          visibility: params.visibility,
+          actionType: actionMap[params.executeAction],
+          recipientRule: params.recipientRule,
+        })
+        .then(async () => {
+          await syncFromBackend()
+          notifyToast(`公司客群「${params.name}」已在后端执行完成！`)
+        })
+        .catch((err) => handleApiError(err, '执行公司客群失败'))
+    }
+
     if (currentUser.value.role === 'auditor') {
       notifyToast('权限拦截：审核岗不可发起客群营销或派发销售回访', 'warning')
       return null
@@ -677,30 +1070,34 @@ export function useCrmStore() {
         snapshotCompanyIds: validCompanies.map((c) => c.id),
       })
       pushBusEvent('06 公司客户', '03 邮件', currentUser.value.name, `创建客群「${newSeg.name}」并发起续费邮件批次（实发 ${deliverableCount} 封）`)
-      notifyToast(`客群「${newSeg.name}」已保存并发起批次发信：命中 ${validCompanies.length} 家，实际可发 ${deliverableCount} 封！`)
+      if (!apiMode) {
+        notifyToast(`客群「${newSeg.name}」已保存并发起批次发信：命中 ${validCompanies.length} 家，实际可发 ${deliverableCount} 封！`)
+      }
     } else if (params.executeAction === 'dispatch_followups') {
       let createdCount = 0
       let reusedCount = 0
       const assignedCompanies = validCompanies.filter((c) => Boolean(c.ownerName))
-      assignedCompanies.forEach((comp) => {
-        const ct = resolveRecipientContact(comp, params.recipientRule, params.manualContactMap)
-        const res = upsertSharedTask({
-          targetType: 'company',
-          targetId: comp.id,
-          targetName: comp.name,
-          contactName: ct?.name || '主联系人',
-          taskCategory: '续费回访',
-          title: `客群回访：${params.name}（核对使用成果与续签意向）`,
-          dueDate: '2026-12-26',
-          dueTime: '15:00',
-          ownerName: comp.ownerName || currentUser.value.name,
-          sourceSegmentId: segId,
-          sourceSegmentName: params.name,
-          note: `来自公司客群「${params.name}」批量分派`,
+      if (!apiMode) {
+        assignedCompanies.forEach((comp) => {
+          const ct = resolveRecipientContact(comp, params.recipientRule, params.manualContactMap)
+          const res = upsertSharedTask({
+            targetType: 'company',
+            targetId: comp.id,
+            targetName: comp.name,
+            contactName: ct?.name || '主联系人',
+            taskCategory: '续费回访',
+            title: `客群回访：${params.name}（核对使用成果与续签意向）`,
+            dueDate: '2026-12-26',
+            dueTime: '15:00',
+            ownerName: comp.ownerName || currentUser.value.name,
+            sourceSegmentId: segId,
+            sourceSegmentName: params.name,
+            note: `来自公司客群「${params.name}」批量分派`,
+          })
+          if (res.created) createdCount += 1
+          else reusedCount += 1
         })
-        if (res.created) createdCount += 1
-        else reusedCount += 1
-      })
+      }
       newSeg.batches.push({
         batchId: `BATCH-${Date.now().toString().slice(-6)}`,
         executedAt: nowStr,
@@ -715,12 +1112,16 @@ export function useCrmStore() {
         snapshotCompanyIds: assignedCompanies.map((c) => c.id),
       })
       pushBusEvent('06 公司客户', '01 My工作台', currentUser.value.name, `客群「${newSeg.name}」派发回访：新建 ${createdCount} 项、沿用 ${reusedCount} 项`)
-      notifyToast(
-        `客群「${newSeg.name}」已派单：新建 ${createdCount} 项，沿用已有任务 ${reusedCount} 项，已同步至工作台日程！`
-      )
+      if (!apiMode) {
+        notifyToast(
+          `客群「${newSeg.name}」已派单：新建 ${createdCount} 项，沿用已有任务 ${reusedCount} 项，已同步至工作台日程！`
+        )
+      }
     } else {
       pushBusEvent('06 公司客户', '03 邮件', currentUser.value.name, `保存${params.segmentType === 'dynamic' ? '动态' : '固定'}公司客群「${newSeg.name}」供分群营销调用`)
-      notifyToast(`公司客群「${newSeg.name}」已保存至「我的客群」！`)
+      if (!apiMode) {
+        notifyToast(`公司客群「${newSeg.name}」已保存至「我的客群」！`)
+      }
     }
 
     state.companySegments.unshift(newSeg)
@@ -741,6 +1142,27 @@ export function useCrmStore() {
     primaryContactEmail: string
     primaryContactPhone: string
   }): CompanyAccount {
+    if (apiMode) {
+      void companiesApi
+        .create({
+          name: payload.name,
+          country: payload.country,
+          city: payload.city || '-',
+          companyType: payload.companyType,
+          mainMaterials: payload.mainMaterials.length ? payload.mainMaterials : ['废铜'],
+          website: payload.website || '-',
+          firstSource: payload.firstSource,
+          primaryContactName: payload.primaryContactName,
+          primaryContactTitle: payload.primaryContactTitle || '采购负责人',
+          primaryContactEmail: payload.primaryContactEmail,
+          primaryContactPhone: payload.primaryContactPhone,
+        })
+        .then(async () => {
+          await syncFromBackend()
+          notifyToast(`已创建公司档案「${payload.name}」并同步至后端数据库！`)
+        })
+        .catch((err) => handleApiError(err, '创建公司档案失败'))
+    }
     const newComp: CompanyAccount = {
       id: `comp-${Date.now()}`,
       companyCode: `CUS-2026-${Math.floor(400 + Math.random() * 500)}`,
@@ -812,13 +1234,25 @@ export function useCrmStore() {
         englishReplyDraft: `Hi ${payload.primaryContactName}, great connecting with ${payload.name}! Here is your invitation to SUNSHINE Global Scrap Marketplace.`,
       },
     }
-    state.companies.unshift(newComp)
-    notifyToast(`已创建公司档案「${newComp.name}」并归入【我的客户】（支持未认证企业先行建档）！`)
+    if (!apiMode) {
+      state.companies.unshift(newComp)
+      notifyToast(`已创建公司档案「${newComp.name}」并归入【我的客户】（支持未认证企业先行建档）！`)
+    }
     return newComp
   }
 
   // 7. 公司内新增联系人 / 推进商机 / 登记新会员周期 / 客户转交（未结任务同步移交）
   function addContactToCompany(companyId: string, contact: Omit<CompanyContact, 'id'>) {
+    if (apiMode) {
+      void companiesApi
+        .addContact(companyId, contact)
+        .then(async () => {
+          await loadCompanyDetailFromApi(companyId)
+          notifyToast(`已为企业新增联系人 ${contact.name} 并保存至后端！`)
+        })
+        .catch((err) => handleApiError(err, '新增联系人失败'))
+      return
+    }
     const comp = state.companies.find((c) => c.id === companyId)
     if (!comp) return
     if (contact.isPrimary) {
@@ -843,6 +1277,16 @@ export function useCrmStore() {
   }
 
   function advanceDealStage(companyId: string, dealId: string, nextStage: DealOpportunity['stage']) {
+    if (apiMode) {
+      void companiesApi
+        .updateDeal(companyId, dealId, { stage: nextStage })
+        .then(async () => {
+          await loadCompanyDetailFromApi(companyId)
+          notifyToast(`商机阶段已推进至：${nextStage}`)
+        })
+        .catch((err) => handleApiError(err, '更新商机阶段失败'))
+      return
+    }
     const comp = state.companies.find((c) => c.id === companyId)
     const deal = comp?.deals.find((d) => d.id === dealId)
     if (!comp || !deal) return
@@ -856,6 +1300,17 @@ export function useCrmStore() {
 
   // 规划稿 P19：商机未成交登记原因与后续复查日（自动派发复查日程至工作台）
   function markDealLostWithRecheck(companyId: string, dealId: string, lostReason: string, recheckDate: string) {
+    if (apiMode) {
+      void companiesApi
+        .updateDeal(companyId, dealId, { stage: '未成交', lostReason, recheckDate })
+        .then(async () => {
+          await syncFromBackend()
+          await loadCompanyDetailFromApi(companyId)
+          notifyToast(`已登记未成交原因并在工作台生成 ${recheckDate} 复查日程！`, 'info')
+        })
+        .catch((err) => handleApiError(err, '登记商机未成交失败'))
+      return
+    }
     const comp = state.companies.find((c) => c.id === companyId)
     const deal = comp?.deals.find((d) => d.id === dealId)
     if (!comp || !deal) return
@@ -903,6 +1358,17 @@ export function useCrmStore() {
     companyId: string,
     nextStatus: 'rejected_notified' | 'resubmitted_pending' | 'verified'
   ) {
+    if (apiMode) {
+      void companiesApi
+        .syncVerification(companyId, { nextStatus })
+        .then(async () => {
+          await syncFromBackend()
+          await loadCompanyDetailFromApi(companyId)
+          notifyToast(`已同步企业认证状态为 ${nextStatus}！`)
+        })
+        .catch((err) => handleApiError(err, '同步认证状态失败'))
+      return
+    }
     const comp = state.companies.find((c) => c.id === companyId)
     if (!comp) return
     const nowStr = formatNowTimestamp()
@@ -957,6 +1423,17 @@ export function useCrmStore() {
   }
 
   function addMembershipPeriod(companyId: string, period: Omit<MembershipPeriod, 'id'>) {
+    if (apiMode) {
+      void companiesApi
+        .addMembership(companyId, period)
+        .then(async () => {
+          await syncFromBackend()
+          await loadCompanyDetailFromApi(companyId)
+          notifyToast(`已为企业登记新会员周期（${period.tier}）并保存至后端！`)
+        })
+        .catch((err) => handleApiError(err, '登记会员周期失败'))
+      return
+    }
     const comp = state.companies.find((c) => c.id === companyId)
     if (!comp) return
     comp.membershipPeriods.unshift({
@@ -985,6 +1462,17 @@ export function useCrmStore() {
   }
 
   function transferCompanyOwner(companyId: string, newOwnerName: string, reason: string) {
+    if (apiMode) {
+      void companiesApi
+        .transfer(companyId, { newOwnerName, reason })
+        .then(async () => {
+          await syncFromBackend()
+          await loadCompanyDetailFromApi(companyId)
+          notifyToast(`已将客户及未结日程同步转交给 ${newOwnerName}！`)
+        })
+        .catch((err) => handleApiError(err, '客户转交失败'))
+      return
+    }
     const comp = state.companies.find((c) => c.id === companyId)
     if (!comp) return
     const oldOwner = comp.ownerName || '公海'
@@ -1156,8 +1644,17 @@ export function useCrmStore() {
   })
 
   return {
+    apiMode,
+    isAuthenticated,
+    signalRConnected,
+    apiSyncing,
+    loginWithApi,
+    logoutFromApi,
+    bootstrapApiSession,
+    syncFromBackend,
+    loadCompanyDetailFromApi,
     state,
-    staffList: STAFF_MEMBERS,
+    staffList,
     currentUser,
     activeModuleId,
     customersSubView,

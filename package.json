@@ -13,6 +13,7 @@
     "sync:deploy": "node scripts/github-sync.mjs deploy"
   },
   "dependencies": {
+    "@microsoft/signalr": "^11.0.0",
     "lucide-vue-next": "^0.468.0",
     "vue": "^3.5.13"
   },
