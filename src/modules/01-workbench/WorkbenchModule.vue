@@ -2,17 +2,12 @@
 import { computed, nextTick, reactive, ref } from 'vue'
 import {
   Activity,
-  AlertTriangle,
-  CalendarDays,
   ChevronDown,
   ChevronUp,
-  Crown,
   ExternalLink,
   Info,
-  Mail,
   Plus,
   ShieldAlert,
-  UserPlus,
 } from 'lucide-vue-next'
 import { CrmPageHeader, CrmStatCard } from '../../shared/ui'
 import { shouldMaskCompanyForUser, useCrmStore } from '../../shared/crmSharedStore'
@@ -169,44 +164,6 @@ async function triggerQuickCreateTask() {
   await nextTick()
   schedulePanelRef.value?.openCreateModal()
 }
-
-const tabs = computed(() => [
-  {
-    key: 'schedule' as WorkbenchTab,
-    label: '我的日程',
-    badge: `${openTasksCount.value}`,
-    focus: true,
-    icon: CalendarDays,
-  },
-  {
-    key: 'new_leads' as WorkbenchTab,
-    label: '新增线索',
-    badge: `${recentLeadsCount.value}人`,
-    focus: false,
-    icon: UserPlus,
-  },
-  {
-    key: 'mail_alerts' as WorkbenchTab,
-    label: '新邮件提醒',
-    badge: `${validUnreadEmails.value.length}`,
-    focus: false,
-    icon: Mail,
-  },
-  {
-    key: 'renewals' as WorkbenchTab,
-    label: '续签到期提醒',
-    badge: `${renewalBreakdown.value.total}家`,
-    focus: false,
-    icon: Crown,
-  },
-  {
-    key: 'supervision' as WorkbenchTab,
-    label: '团队异常督办',
-    badge: `${supervisionCount.value}`,
-    focus: false,
-    icon: AlertTriangle,
-  },
-])
 </script>
 
 <template>
@@ -290,10 +247,10 @@ const tabs = computed(() => [
       </div>
     </div>
 
-    <!-- 顶部 5 个可点击 KPI 统计卡片（一键切换对应二级工作面板） -->
-    <div class="kpi-grid">
+    <!-- 顶部 5 个可点击 KPI 统计卡片（唯一二级功能切换入口） -->
+    <div class="kpi-grid" role="tablist" aria-label="My工作台二级功能切换">
       <CrmStatCard
-        label="我的日程（未结）"
+        label="我的日程 ■（未结）"
         :value="openTasksCount"
         unit="项"
         :hint="overdueTasksCount > 0 ? `含 ${overdueTasksCount} 项逾期任务，点此进入月历/周历` : '无逾期任务 · 共用全局日程池'"
@@ -353,31 +310,11 @@ const tabs = computed(() => [
       />
     </div>
 
-    <!-- 5 大二级功能导航栏 + 最新跨模块联动脉冲条 -->
-    <div class="nav-strip">
-      <div class="tab-bar" role="tablist" aria-label="My工作台二级功能切换">
-        <button
-          v-for="tab in tabs"
-          :key="tab.key"
-          type="button"
-          role="tab"
-          :aria-selected="activeTab === tab.key"
-          class="tab-btn"
-          :class="{ active: activeTab === tab.key }"
-          @click="activeTab = tab.key"
-        >
-          <component :is="tab.icon" :size="15" />
-          <span>{{ tab.label }}</span>
-          <span v-if="tab.focus" class="focus-dot" title="本次会议手写修订重点">■</span>
-          <span class="tab-count tabular-nums">{{ tab.badge }}</span>
-        </button>
-      </div>
-
-      <div v-if="latestBusEvent" class="bus-pulse" :title="latestBusEvent.summary">
-        <Activity :size="13" class="bp-ico" />
-        <span class="bp-src">{{ latestBusEvent.sourceModule }} → {{ latestBusEvent.targetModules }}</span>
-        <span class="bp-text">{{ latestBusEvent.summary }}</span>
-      </div>
+    <!-- 最新跨模块联动脉冲条 -->
+    <div v-if="latestBusEvent" class="bus-pulse" :title="latestBusEvent.summary">
+      <Activity :size="13" class="bp-ico" />
+      <span class="bp-src">{{ latestBusEvent.sourceModule }} → {{ latestBusEvent.targetModules }}</span>
+      <span class="bp-text">{{ latestBusEvent.summary }}</span>
     </div>
 
     <!-- 动态渲染当前激活的二级功能区 -->
@@ -506,77 +443,12 @@ const tabs = computed(() => [
   }
 }
 
-.nav-strip {
+.bus-pulse {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-
-.tab-bar {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-  background: var(--crm-bg-surface);
-  border: 1px solid var(--crm-border);
-  border-radius: 10px;
-  padding: 4px;
-}
-
-.tab-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  border: none;
-  background: transparent;
-  padding: 7px 12px;
-  border-radius: 7px;
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--crm-text-secondary);
-  transition: all 0.15s;
-}
-
-.tab-btn:hover {
-  background: var(--crm-bg-subtle);
-  color: var(--crm-ink);
-}
-
-.tab-btn.active {
-  background: var(--crm-brand-soft);
-  color: var(--crm-brand-active);
-  font-weight: 650;
-}
-
-.focus-dot {
-  font-size: 10px;
-  color: var(--crm-brand);
-  line-height: 1;
-}
-
-.tab-count {
-  font-size: 11px;
-  font-weight: 600;
-  padding: 1px 6px;
-  border-radius: 999px;
-  background: var(--crm-bg-hover);
-  color: var(--crm-text-secondary);
-}
-
-.tab-btn.active .tab-count {
-  background: var(--crm-brand);
-  color: #fff;
-}
-
-.bus-pulse {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  max-width: 440px;
+  gap: 8px;
   min-width: 0;
-  padding: 6px 11px;
+  padding: 7px 12px;
   border-radius: 8px;
   background: var(--crm-bg-surface);
   border: 1px solid var(--crm-border);
