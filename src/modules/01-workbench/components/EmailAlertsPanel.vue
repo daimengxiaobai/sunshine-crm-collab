@@ -220,7 +220,7 @@ function submitQuickReply() {
     store.currentUser.value.name,
     `向「${mail.companyName}」发出回信（仅更新最近联系时间，待客户实质回复后再更新最近有效沟通时间）`
   )
-  notifyToast('邮件已发出！按双时间戳规则：仅更新「最近联系时间」，未改动「最近有效沟通时间」。')
+  notifyToast('邮件已发出，已更新最近联系时间。')
   replyTarget.value = null
 }
 </script>
@@ -246,7 +246,7 @@ function submitQuickReply() {
             :class="{ active: mailBucket === 'filtered' }"
             @click="mailBucket = 'filtered'"
           >
-            <Filter :size="13" /> 已自动过滤噪音
+            <Filter :size="13" /> 已过滤邮件
             <strong class="tabular-nums">{{ filteredNoiseEmails.length }}</strong>
           </button>
         </div>
@@ -266,29 +266,19 @@ function submitQuickReply() {
             :class="{ active: scopeMode === 'all' }"
             @click="scopeMode = 'all'"
           >
-            全部提醒（非本人脱敏）
+            全部提醒
           </button>
         </div>
       </div>
 
       <div class="mpt-right">
         <span v-if="poolPriorityCount > 0" class="crm-badge crm-badge-brand">
-          <Flame :size="12" /> 公海主动回信 {{ poolPriorityCount }} 封 · 已置顶高亮
+          <Flame :size="12" /> 公海主动回信 {{ poolPriorityCount }} 封
         </span>
         <button type="button" class="crm-btn crm-btn-outline crm-btn-sm" @click="store.navigateToModule('03-email')">
-          打开 03 邮件中心 <ExternalLink :size="13" />
+          进入邮件中心 <ExternalLink :size="13" />
         </button>
       </div>
-    </div>
-
-    <!-- 双时间戳与防噪音说明条 -->
-    <div class="rule-strip">
-      <span>
-        <strong>自动降噪机制：</strong>系统已自动过滤退信、退订与假期自动回复（共 {{ filteredNoiseEmails.length }} 封），不占未读待办名额。
-      </span>
-      <span>
-        <strong>双时间戳拍板：</strong>销售发信只更新「最近联系时间」；确认客户实质回复后才更新「最近有效沟通时间」。
-      </span>
     </div>
 
     <!-- 有效客户回信列表 -->
@@ -312,7 +302,7 @@ function submitQuickReply() {
         <div class="mc-top">
           <div class="mc-badges">
             <span v-if="isLivePoolReply(mail)" class="crm-badge crm-badge-danger">
-              <Flame :size="12" /> 公海客户主动回信 · 优先抢单提醒
+              <Flame :size="12" /> 公海客户主动回信
             </span>
             <span v-else-if="!mail.isProcessed" class="crm-badge crm-badge-brand">
               <Mail :size="12" /> 未读客户回信
@@ -350,7 +340,7 @@ function submitQuickReply() {
           <span class="sender-email tabular-nums">
             &lt;{{ maskSensitiveText(mail.senderEmail, isMaskedMail(mail)) }}&gt;
           </span>
-          <span v-if="isMaskedMail(mail)" class="crm-badge crm-badge-warning">未认领/非本人 · 邮箱脱敏保护</span>
+          <span v-if="isMaskedMail(mail)" class="crm-badge crm-badge-warning">邮箱已脱敏</span>
         </div>
 
         <h4 class="mc-subject">{{ mail.subject }}</h4>
@@ -372,7 +362,7 @@ function submitQuickReply() {
               :disabled="isAuditor"
               @click="claimFromMailAlert(mail)"
             >
-              <UserCheck :size="13" /> 优先认领公海客户（解锁邮箱并建首联）
+              <UserCheck :size="13" /> 认领公海客户并首联
             </button>
           </template>
           <template v-else>
@@ -382,7 +372,7 @@ function submitQuickReply() {
               :disabled="isAuditor || mail.isProcessed"
               @click="confirmEffectiveReplyAndSchedule(mail)"
             >
-              <CalendarPlus :size="13" /> 确认实质回复并转日程
+              <CalendarPlus :size="13" /> 标记有效回复并建日程
             </button>
             <button
               type="button"
@@ -390,7 +380,7 @@ function submitQuickReply() {
               :disabled="isAuditor"
               @click="openQuickReply(mail)"
             >
-              <Reply :size="13" /> 快捷回信（仅更新最近联系时间）
+              <Reply :size="13" /> 快捷回信
             </button>
           </template>
 
@@ -400,7 +390,7 @@ function submitQuickReply() {
             class="crm-btn crm-btn-outline crm-btn-sm"
             @click="store.openCompanyDrawer(mail.companyId)"
           >
-            打开 360 档案
+            客户档案
           </button>
         </div>
       </article>
@@ -411,8 +401,8 @@ function submitQuickReply() {
       <div class="filtered-head">
         <ShieldAlert :size="16" class="fh-ico" />
         <div>
-          <strong>已自动拦截的退信、退订与自动回复（共 {{ filteredNoiseEmails.length }} 封）</strong>
-          <p>此类系统通知或自动回复不会点亮工作台新邮件提醒红点，也不会误更新「最近有效沟通时间」。</p>
+          <strong>已过滤的退信、退订与自动回复（共 {{ filteredNoiseEmails.length }} 封）</strong>
+          <p>退信、退订与自动回复已自动归类至此，不计入未读待办。</p>
         </div>
       </div>
 
@@ -479,9 +469,6 @@ function submitQuickReply() {
           <button type="button" class="icon-close" @click="replyTarget = null"><X :size="16" /></button>
         </div>
         <div class="modal-body">
-          <div class="rule-callout">
-            双时间戳规则提示：本封回复由销售单向发出，提交后系统<strong>仅更新「最近联系时间」</strong>；待客户作出实质回复后再更新「最近有效沟通时间」。
-          </div>
           <label class="field">
             <span>邮件主题</span>
             <input v-model="replyForm.subject" type="text" class="crm-input" />
@@ -493,7 +480,7 @@ function submitQuickReply() {
         </div>
         <div class="modal-foot">
           <button type="button" class="crm-btn crm-btn-outline" @click="replyTarget = null">取消</button>
-          <button type="button" class="crm-btn crm-btn-primary" @click="submitQuickReply">发送邮件并同步记录</button>
+          <button type="button" class="crm-btn crm-btn-primary" @click="submitQuickReply">发送邮件</button>
         </div>
       </div>
     </div>

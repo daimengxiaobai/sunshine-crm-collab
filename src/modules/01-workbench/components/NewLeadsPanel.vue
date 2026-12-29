@@ -260,19 +260,9 @@ function submitNewLead() {
           <Plus :size="14" /> 录入今日新线索
         </button>
         <button type="button" class="crm-btn crm-btn-outline crm-btn-sm" @click="store.navigateToModule('05-leads')">
-          进入 05 线索库 <ExternalLink :size="13" />
+          进入线索库 <ExternalLink :size="13" />
         </button>
       </div>
-    </div>
-
-    <!-- 双计数规则 + 指派规则提示条 -->
-    <div class="rule-strip">
-      <span>
-        <strong>双计数铁律：</strong>线索严格按<strong>人</strong>去重计数（当前共 {{ store.state.leads.length }} 人），绝不与 06 公司客户家数相加。
-      </span>
-      <span>
-        <strong>首联闭环：</strong>认领或主管指派后自动在「我的日程」生成首次联系任务；未分配线索保留在待指派池由主管分派。
-      </span>
     </div>
 
     <!-- 明细表 -->
@@ -280,7 +270,7 @@ function submitNewLead() {
       <div v-if="filteredLeads.length === 0">
         <CrmEmptyState
           title="当前筛选条件下暂无新增线索"
-          description="可切换至「全部线索」查看历史入库明细，或点击右上角录入今日新线索验证首联任务联动。"
+          description="可切换至「全部线索」查看历史入库明细，或点击右上角录入今日新线索。"
         />
       </div>
 
@@ -422,7 +412,6 @@ function submitNewLead() {
         <div class="modal-head">
           <div>
             <h3>录入今日新增线索</h3>
-            <p>实时写入共享线索池（05 线索库同步可见），选“未分配”将留给主管指派</p>
           </div>
           <button type="button" class="icon-close" @click="showAddModal = false"><X :size="16" /></button>
         </div>
@@ -467,15 +456,15 @@ function submitNewLead() {
           </div>
 
           <div class="field">
-            <span>入库分配方式</span>
+            <span>分配方式</span>
             <div class="assign-radio">
               <label>
                 <input v-model="addForm.assignMode" type="radio" value="pool" />
-                保留未分配（留给主管指派或公海认领）
+                暂不分配（交由主管指派或公海认领）
               </label>
               <label>
                 <input v-model="addForm.assignMode" type="radio" value="self" />
-                归入本人名下并自动生成首联日程
+                归入本人名下并生成首联任务
               </label>
             </div>
           </div>

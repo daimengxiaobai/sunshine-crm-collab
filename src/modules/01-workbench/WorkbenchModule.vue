@@ -1,16 +1,12 @@
 <script setup lang="ts">
 import { computed, nextTick, reactive, ref } from 'vue'
 import {
-  Activity,
-  ChevronDown,
-  ChevronUp,
   ExternalLink,
-  Info,
   Plus,
   ShieldAlert,
 } from 'lucide-vue-next'
 import { CrmPageHeader, CrmStatCard } from '../../shared/ui'
-import { shouldMaskCompanyForUser, useCrmStore } from '../../shared/crmSharedStore'
+import { useCrmStore } from '../../shared/crmSharedStore'
 import { INITIAL_WORKBENCH_EMAIL_ALERTS, getTodayISO, isTaskOverdueDate } from './workbenchLocalData'
 import type { WorkbenchEmailAlert, WorkbenchTab } from './workbenchTypes'
 import SchedulePanel from './components/SchedulePanel.vue'
@@ -23,7 +19,6 @@ const store = useCrmStore()
 const todayISO = getTodayISO()
 
 const activeTab = ref<WorkbenchTab>('schedule')
-const showRulesDrawer = ref(false)
 const schedulePanelRef = ref<InstanceType<typeof SchedulePanel> | null>(null)
 
 // 工作台本地新邮件提醒流（跨 EmailAlertsPanel 与 TeamSupervisionPanel 实时共享）
@@ -136,15 +131,6 @@ const supervisionCount = computed(() => {
   return count
 })
 
-const maskedCompanyCount = computed(
-  () =>
-    store.state.companies.filter(
-      (c) => !c.isBlacklisted && shouldMaskCompanyForUser(c, store.currentUser.value)
-    ).length
-)
-
-const latestBusEvent = computed(() => store.busActivityLog.value[0] || null)
-
 function markEmailProcessed(emailId: string) {
   const target = workbenchEmails.find((m) => m.id === emailId)
   if (target) {
@@ -172,37 +158,22 @@ async function triggerQuickCreateTask() {
     <CrmPageHeader
       code="01"
       title="My工作台"
-      :subtitle="`欢迎回来，${store.currentUser.value.name}（${store.currentUser.value.roleLabel}）· 统一调度月历/周历日程、今日新增线索首联、公海高优回信、30天续签转正与团队异常督办`"
+      :subtitle="`${store.currentUser.value.name} · ${store.currentUser.value.roleLabel}`"
     >
-      <template #badges>
-        <span
-          class="crm-badge"
-          :class="isAuditor ? 'crm-badge-warning' : isTeamRole ? 'crm-badge-teal' : 'crm-badge-brand'"
-        >
-          {{ isAuditor ? '平台审核只读视角' : isTeamRole ? '主管团队督办视角' : '业务员执行视角' }}
-        </span>
-        <button type="button" class="rules-toggle-btn" @click="showRulesDrawer = !showRulesDrawer">
-          <Info :size="13" />
-          会议拍板口径
-          <ChevronUp v-if="showRulesDrawer" :size="13" />
-          <ChevronDown v-else :size="13" />
-        </button>
-      </template>
-
       <template #actions>
         <button
           type="button"
           class="crm-btn crm-btn-outline"
           @click="store.navigateToModule('05-leads')"
         >
-          05 线索库 <ExternalLink :size="13" />
+          线索库 <ExternalLink :size="13" />
         </button>
         <button
           type="button"
           class="crm-btn crm-btn-outline"
           @click="store.navigateToModule('06-customers')"
         >
-          06 公司客户 <ExternalLink :size="13" />
+          公司客户 <ExternalLink :size="13" />
         </button>
         <button
           type="button"
@@ -210,50 +181,24 @@ async function triggerQuickCreateTask() {
           :disabled="isAuditor"
           @click="triggerQuickCreateTask"
         >
-          <Plus :size="15" /> 新建日程任务
+          <Plus :size="15" /> 新建日程
         </button>
       </template>
     </CrmPageHeader>
 
-    <!-- 审核岗只读保护提示 -->
+    <!-- 审核岗只读提示 -->
     <div v-if="isAuditor" class="auditor-banner">
       <ShieldAlert :size="16" />
-      <span>
-        当前处于<strong>平台审核岗（只读视角）</strong>：可全局巡检工作台日程、线索与到期分布，但不允许认领公海客户、发信或派发销售日程；资质与店铺审核请通过对应入口前往现有 SUNSHINE 平台后台办理。
-      </span>
+      <span>当前为平台审核只读账号，仅支持查看数据，不可执行认领、发信或日程编辑。</span>
     </div>
 
-    <!-- 会议手写拍板与跨模块联动规则说明（可折叠） -->
-    <div v-if="showRulesDrawer" class="rules-box crm-card">
-      <div class="rb-grid">
-        <div class="rb-item">
-          <strong>■ 修订重点：共用日程与防重规则</strong>
-          <p>
-            本工作台与「05 线索库」「06 公司客户」共用全局 <code>store.state.tasks</code>：改期只改原任务并留存原承诺日期与原因；只有当前任务办结后另约下一次回访才建新任务。
-          </p>
-        </div>
-        <div class="rb-item">
-          <strong>■ 双时间戳铁律（防假活跃）</strong>
-          <p>
-            销售发出邮件或未接通留言仅更新「最近联系时间」；仅当客户作出实质回复或完成双向有效沟通后，才同步更新「最近有效沟通时间」。
-          </p>
-        </div>
-        <div class="rb-item">
-          <strong>■ 权限脱敏与系统边界</strong>
-          <p>
-            当前视角下有 {{ maskedCompanyCount }} 家非本人/未认领客户受联系方式脱敏保护；企业资质与店铺审核积压交由现有平台审核岗处理，不混入销售异常督办。
-          </p>
-        </div>
-      </div>
-    </div>
-
-    <!-- 顶部 5 个可点击 KPI 统计卡片（唯一二级功能切换入口） -->
-    <div class="kpi-grid" role="tablist" aria-label="My工作台二级功能切换">
+    <!-- 顶部 5 个可点击 KPI 统计卡片（二级功能切换入口） -->
+    <div class="kpi-grid" role="tablist" aria-label="My工作台功能切换">
       <CrmStatCard
-        label="我的日程 ■（未结）"
+        label="我的日程"
         :value="openTasksCount"
         unit="项"
-        :hint="overdueTasksCount > 0 ? `含 ${overdueTasksCount} 项逾期任务，点此进入月历/周历` : '无逾期任务 · 共用全局日程池'"
+        :hint="overdueTasksCount > 0 ? `含 ${overdueTasksCount} 项已逾期` : '暂无逾期任务'"
         :tone="overdueTasksCount > 0 ? 'danger' : 'brand'"
         clickable
         :active="activeTab === 'schedule'"
@@ -261,10 +206,10 @@ async function triggerQuickCreateTask() {
         @keydown.enter="activeTab = 'schedule'"
       />
       <CrmStatCard
-        label="新增线索（最新批次）"
+        label="新增线索"
         :value="recentLeadsCount"
         unit="人"
-        :hint="`未分配 ${unassignedLeadsCount} 人待指派/认领 · 仅按人去重`"
+        :hint="`未分配 ${unassignedLeadsCount} 人待安排`"
         tone="teal"
         clickable
         :active="activeTab === 'new_leads'"
@@ -272,13 +217,13 @@ async function triggerQuickCreateTask() {
         @keydown.enter="activeTab = 'new_leads'"
       />
       <CrmStatCard
-        label="新邮件提醒（有效未读）"
+        label="新邮件提醒"
         :value="validUnreadEmails.length"
         unit="封"
         :hint="
           poolReplyCount > 0
-            ? `含 ${poolReplyCount} 封公海回信置顶 · 已滤噪音 ${filteredNoiseCount} 封`
-            : `已自动过滤退信/退订/自动回复 ${filteredNoiseCount} 封`
+            ? `含 ${poolReplyCount} 封公海客户回信`
+            : `已过滤 ${filteredNoiseCount} 封退信与自动回复`
         "
         :tone="poolReplyCount > 0 ? 'brand' : 'default'"
         clickable
@@ -287,7 +232,7 @@ async function triggerQuickCreateTask() {
         @keydown.enter="activeTab = 'mail_alerts'"
       />
       <CrmStatCard
-        label="30天续签到期提醒"
+        label="续签到期提醒"
         :value="renewalBreakdown.total"
         unit="家"
         :hint="`体验待转正 ${renewalBreakdown.trial} · 付费待续 ${renewalBreakdown.paid} · 已过期 ${renewalBreakdown.expired}`"
@@ -301,20 +246,13 @@ async function triggerQuickCreateTask() {
         label="团队异常督办"
         :value="supervisionCount"
         unit="项"
-        hint="逾期 / 回信未处理 / 未首联 / 跟进无计划"
+        hint="逾期 / 回信未处理 / 未首联 / 无计划"
         :tone="supervisionCount > 0 ? 'danger' : 'teal'"
         clickable
         :active="activeTab === 'supervision'"
         @click="activeTab = 'supervision'"
         @keydown.enter="activeTab = 'supervision'"
       />
-    </div>
-
-    <!-- 最新跨模块联动脉冲条 -->
-    <div v-if="latestBusEvent" class="bus-pulse" :title="latestBusEvent.summary">
-      <Activity :size="13" class="bp-ico" />
-      <span class="bp-src">{{ latestBusEvent.sourceModule }} → {{ latestBusEvent.targetModules }}</span>
-      <span class="bp-text">{{ latestBusEvent.summary }}</span>
     </div>
 
     <!-- 动态渲染当前激活的二级功能区 -->
@@ -355,25 +293,6 @@ async function triggerQuickCreateTask() {
   min-width: 0;
 }
 
-.rules-toggle-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  border: 1px solid var(--crm-border-strong);
-  background: #fff;
-  color: var(--crm-text-secondary);
-  border-radius: 6px;
-  padding: 3px 9px;
-  font-size: 12px;
-  font-weight: 500;
-}
-
-.rules-toggle-btn:hover {
-  border-color: var(--crm-brand-border);
-  color: var(--crm-brand-active);
-  background: var(--crm-brand-soft);
-}
-
 .auditor-banner {
   display: flex;
   align-items: center;
@@ -384,45 +303,6 @@ async function triggerQuickCreateTask() {
   border: 1px solid #f0d7a6;
   color: var(--crm-warning);
   font-size: 13px;
-}
-
-.rules-box {
-  padding: 14px 16px;
-  background: var(--crm-bg-subtle);
-}
-
-.rb-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 14px;
-}
-
-@media (max-width: 1020px) {
-  .rb-grid {
-    grid-template-columns: 1fr;
-  }
-}
-
-.rb-item strong {
-  display: block;
-  font-size: 13px;
-  color: var(--crm-ink);
-  margin-bottom: 5px;
-}
-
-.rb-item p {
-  font-size: 12px;
-  color: var(--crm-text-secondary);
-  line-height: 1.6;
-}
-
-.rb-item code {
-  font-family: var(--crm-font-mono);
-  font-size: 11px;
-  background: #fff;
-  padding: 1px 5px;
-  border-radius: 4px;
-  border: 1px solid var(--crm-border);
 }
 
 .kpi-grid {
@@ -441,37 +321,6 @@ async function triggerQuickCreateTask() {
   .kpi-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-}
-
-.bus-pulse {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  padding: 7px 12px;
-  border-radius: 8px;
-  background: var(--crm-bg-surface);
-  border: 1px solid var(--crm-border);
-  font-size: 12px;
-  color: var(--crm-text-secondary);
-}
-
-.bp-ico {
-  color: var(--crm-teal);
-  flex: none;
-}
-
-.bp-src {
-  font-weight: 600;
-  color: var(--crm-teal);
-  white-space: nowrap;
-  flex: none;
-}
-
-.bp-text {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .wb-content {

@@ -287,7 +287,7 @@ const transferForm = reactive({
 
 function openTransferModal(item: SupervisionItem) {
   if (!isTeamRole.value) {
-    notifyToast('团队转派需主管/管理员权限（可切换顶部视角至黄家宝/刘刚体验）', 'warning')
+    notifyToast('仅主管或管理员可执行转派操作', 'warning')
     return
   }
   transferTarget.value = item
@@ -426,7 +426,7 @@ function assistWithPlan(item: SupervisionItem) {
       <div class="spt-right">
         <span class="crm-badge" :class="isTeamRole ? 'crm-badge-teal' : 'crm-badge-info'">
           <Users :size="12" />
-          {{ isTeamRole ? '主管团队督办视角（支持催办/转派/协助）' : '本人自查视角（切至黄家宝/刘刚可体验主管转派）' }}
+          {{ isTeamRole ? '团队视图' : '本人视图' }}
         </span>
       </div>
     </div>
@@ -554,15 +554,13 @@ function assistWithPlan(item: SupervisionItem) {
       </div>
     </div>
 
-    <!-- 边界隔离卡：企业认证/店铺审核积压交现有平台审核岗 -->
-    <div class="audit-boundary crm-card">
+    <!-- 平台待审事项入口 -->
+    <div v-if="platformAuditBacklog.length > 0" class="audit-boundary crm-card">
       <div class="ab-left">
         <ShieldCheck :size="18" class="ab-ico" />
         <div>
-          <strong>系统边界提示：平台资质/店铺审核积压交由现有平台审核岗处理（不计入销售异常督办）</strong>
-          <p>
-            当前监测到 {{ platformAuditBacklog.length }} 家企业处于认证补件/店铺待审状态，CRM 仅同步展示状态与直达入口：
-          </p>
+          <strong>平台待审事项（资质 / 店铺审核）</strong>
+          <p>以下 {{ platformAuditBacklog.length }} 家企业正等待平台审核处理，点击可直接前往审核后台：</p>
           <div class="ab-tags">
             <a
               v-for="comp in platformAuditBacklog"
@@ -578,7 +576,7 @@ function assistWithPlan(item: SupervisionItem) {
           </div>
         </div>
       </div>
-      <span class="crm-badge crm-badge-neutral">现有平台审核岗专属</span>
+      <span class="crm-badge crm-badge-neutral">平台审核后台</span>
     </div>
 
     <!-- 弹窗 1：一键催办 -->
@@ -586,20 +584,20 @@ function assistWithPlan(item: SupervisionItem) {
       <div class="modal-card crm-card">
         <div class="modal-head">
           <div>
-            <h3>发送督办催办提醒</h3>
-            <p>对象：{{ urgeTarget.targetName }} · 责任人：{{ urgeTarget.ownerName }} · {{ urgeTarget.anomalyLabel }}</p>
+            <h3>发送督办催办</h3>
+            <p>{{ urgeTarget.targetName }} · 责任人：{{ urgeTarget.ownerName }} · {{ urgeTarget.anomalyLabel }}</p>
           </div>
           <button type="button" class="icon-close" @click="urgeTarget = null"><X :size="16" /></button>
         </div>
         <div class="modal-body">
           <label class="field">
-            <span>催办说明（将同步留痕至跨模块总线与客户时间线）</span>
+            <span>催办说明</span>
             <textarea v-model="urgeNote" rows="3" class="crm-textarea" />
           </label>
         </div>
         <div class="modal-foot">
           <button type="button" class="crm-btn crm-btn-outline" @click="urgeTarget = null">取消</button>
-          <button type="button" class="crm-btn crm-btn-primary" @click="submitUrge">确认发出催办</button>
+          <button type="button" class="crm-btn crm-btn-primary" @click="submitUrge">确认催办</button>
         </div>
       </div>
     </div>
@@ -609,15 +607,12 @@ function assistWithPlan(item: SupervisionItem) {
       <div class="modal-card crm-card">
         <div class="modal-head">
           <div>
-            <h3>主管督办转派</h3>
-            <p>{{ transferTarget.targetName }}（原负责人：{{ transferTarget.ownerName }}）</p>
+            <h3>转派负责人</h3>
+            <p>{{ transferTarget.targetName }}（当前：{{ transferTarget.ownerName }}）</p>
           </div>
           <button type="button" class="icon-close" @click="transferTarget = null"><X :size="16" /></button>
         </div>
         <div class="modal-body">
-          <div class="rule-callout">
-            转派规则：转交客户负责人时，名下未结日程将<strong>同步移交给接手人</strong>，保留原定承诺日期与交接轨迹。
-          </div>
           <label class="field">
             <span>选择接手负责人</span>
             <select v-model="transferForm.newOwner" class="crm-select">
@@ -627,13 +622,13 @@ function assistWithPlan(item: SupervisionItem) {
             </select>
           </label>
           <label class="field">
-            <span>转派原因说明</span>
+            <span>转派原因</span>
             <textarea v-model="transferForm.reason" rows="3" class="crm-textarea" />
           </label>
         </div>
         <div class="modal-foot">
           <button type="button" class="crm-btn crm-btn-outline" @click="transferTarget = null">取消</button>
-          <button type="button" class="crm-btn crm-btn-primary" @click="submitTransfer">确认转派并移交日程</button>
+          <button type="button" class="crm-btn crm-btn-primary" @click="submitTransfer">确认转派</button>
         </div>
       </div>
     </div>

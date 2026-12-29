@@ -284,16 +284,9 @@ function submitNonRenewalReason() {
           class="crm-btn crm-btn-outline crm-btn-sm"
           @click="store.navigateToModule('06-customers', undefined, 'my_segments')"
         >
-          查看续费公司客群 <ExternalLink :size="13" />
+          查看续费客群 <ExternalLink :size="13" />
         </button>
       </div>
-    </div>
-
-    <!-- 业务口径说明条 -->
-    <div class="rule-strip">
-      <span>
-        <strong>体验期 vs 付费期分列：</strong>体验会员重点跟进<strong>首次实付转正</strong>（再次赠送单列不计转正率）；年费会员核对年度询盘成果跟进<strong>续签</strong>；已过期客户须登记<strong>未续原因</strong>。
-      </span>
     </div>
 
     <!-- 双栏分列：体验期转正 + 付费期续签 -->
@@ -302,8 +295,8 @@ function submitNonRenewalReason() {
       <div v-if="typeFilter === 'all_split' || typeFilter === 'trial'" class="bucket-card crm-card">
         <div class="bc-head trial">
           <div>
-            <h3><Sparkles :size="15" /> 体验在期 · 跟进首次付费转正</h3>
-            <p>未来 {{ windowDays === 999 ? '全部' : `${windowDays} 天` }} 内到期 · 共 {{ trialExpiringList.length }} 家（点击公司核对站内使用成果）</p>
+            <h3><Sparkles :size="15" /> 体验在期 · 首次付费转正</h3>
+            <p>未来 {{ windowDays === 999 ? '全部' : `${windowDays} 天` }} 内到期 · 共 {{ trialExpiringList.length }} 家</p>
           </div>
           <span class="crm-badge crm-badge-teal tabular-nums">{{ trialExpiringList.length }} 家</span>
         </div>
@@ -338,7 +331,7 @@ function submitNonRenewalReason() {
 
             <div class="ri-actions">
               <button type="button" class="crm-btn crm-btn-teal crm-btn-sm" @click="store.openCompanyDrawer(comp.id)">
-                <TrendingUp :size="13" /> 核对使用成果（06 档案）
+                <TrendingUp :size="13" /> 核对使用成果
               </button>
               <button
                 type="button"
@@ -357,8 +350,8 @@ function submitNonRenewalReason() {
       <div v-if="typeFilter === 'all_split' || typeFilter === 'paid'" class="bucket-card crm-card">
         <div class="bc-head paid">
           <div>
-            <h3><Crown :size="15" /> 付费在期 · 跟进年费续签</h3>
-            <p>未来 {{ windowDays === 999 ? '全部' : `${windowDays} 天` }} 内到期且尚未续签 · 共 {{ paidExpiringList.length }} 家</p>
+            <h3><Crown :size="15" /> 付费在期 · 年费续签</h3>
+            <p>未来 {{ windowDays === 999 ? '全部' : `${windowDays} 天` }} 内到期 · 共 {{ paidExpiringList.length }} 家</p>
           </div>
           <span class="crm-badge crm-badge-brand tabular-nums">{{ paidExpiringList.length }} 家</span>
         </div>
@@ -403,7 +396,7 @@ function submitNonRenewalReason() {
 
             <div class="ri-actions">
               <button type="button" class="crm-btn crm-btn-soft crm-btn-sm" @click="store.openCompanyDrawer(comp.id)">
-                <TrendingUp :size="13" /> 核对使用成果（06 档案）
+                <TrendingUp :size="13" /> 核对使用成果
               </button>
               <button
                 type="button"
@@ -423,8 +416,8 @@ function submitNonRenewalReason() {
     <div v-if="typeFilter === 'all_split' || typeFilter === 'expired'" class="crm-card expired-card">
       <div class="bc-head expired">
         <div>
-          <h3><AlertCircle :size="15" /> 已过期未续客户 · 紧急挽回与未续原因登记</h3>
-          <p>到期日已过尚未续签的会员企业（含近期刚过期客户），须及时核对成果挽回或登记真实未续原因</p>
+          <h3><AlertCircle :size="15" /> 已过期未续客户</h3>
+          <p>已过到期日尚未续签的会员企业 · 共 {{ expiredUnrenewedList.length }} 家</p>
         </div>
         <span class="crm-badge crm-badge-danger tabular-nums">{{ expiredUnrenewedList.length }} 家</span>
       </div>
@@ -535,7 +528,7 @@ function submitNonRenewalReason() {
           </label>
 
           <label class="field">
-            <span>可选：预约后续复查激活日期（填写后自动生成日程）</span>
+            <span>预约后续复查日期（选填）</span>
             <input v-model="nonRenewalForm.planRecheckDate" type="date" class="crm-input" />
           </label>
         </div>

@@ -11,7 +11,6 @@ import {
   History,
   Layers,
   Plus,
-  Sparkles,
   UserCheck,
   X,
 } from 'lucide-vue-next'
@@ -176,9 +175,6 @@ const openTasksCount = computed(() => scopedTasks.value.filter((t) => t.status !
 const overdueTasksCount = computed(
   () => scopedTasks.value.filter((t) => isTaskOverdueDate(t.status, t.dueDate, todayISO)).length
 )
-const segmentOriginCount = computed(
-  () => scopedTasks.value.filter((t) => Boolean(t.sourceSegmentName) && t.status !== 'completed').length
-)
 
 function canOperateTask(task: SharedCrmTask): boolean {
   if (isAuditor.value) return false
@@ -286,7 +282,7 @@ function submitCreateTask() {
     notifyToast(`已新建日程并同步至${createForm.targetType === 'company' ? ' 06 公司客户' : ' 05 线索库'}！`)
   } else {
     notifyToast(
-      `共用日程防重提示：「${targetName}」已有未结「${createForm.taskCategory}」任务（${res.task.dueDate}），已沿用原任务不重复新建！`,
+      `「${targetName}」已有未结「${createForm.taskCategory}」日程（${res.task.dueDate}），已为您定位到原日程。`,
       'info'
     )
   }
@@ -494,9 +490,6 @@ defineExpose({ openCreateModal, selectDay })
       </div>
 
       <div class="st-right">
-        <span class="crm-badge crm-badge-brand">
-          <Sparkles :size="12" /> 修订重点 ■ 共用日程防重 · 客群来源 {{ segmentOriginCount }} 项
-        </span>
         <button
           type="button"
           class="crm-btn crm-btn-primary crm-btn-sm"
@@ -611,10 +604,9 @@ defineExpose({ openCreateModal, selectDay })
         </div>
 
         <div class="cal-legend">
-          <span><i class="dot dot-overdue" /> 逾期红点</span>
-          <span><i class="dot dot-pending" /> 待办任务数</span>
+          <span><i class="dot dot-overdue" /> 逾期</span>
+          <span><i class="dot dot-pending" /> 待办</span>
           <span><i class="dot dot-done" /> 已办结</span>
-          <span class="legend-rule">提示：与 05 线索库 / 06 公司客户共用同一条任务记录</span>
         </div>
       </div>
 
@@ -628,9 +620,7 @@ defineExpose({ openCreateModal, selectDay })
               </template>
               <template v-else>全部未结与逾期任务</template>
             </h3>
-            <span class="lp-sub">
-              共 {{ displayedTasks.length }} 条 · 点击公司名称直接滑出 06 公司客户 360 档案
-            </span>
+            <span class="lp-sub">共 {{ displayedTasks.length }} 条日程</span>
           </div>
           <div class="lp-tabs">
             <button
@@ -740,9 +730,9 @@ defineExpose({ openCreateModal, selectDay })
 
               <p class="tc-note">{{ task.note }}</p>
 
-              <!-- 改期轨迹（保留原承诺日期与原因） -->
+              <!-- 改期记录 -->
               <div v-if="task.rescheduleHistory?.length" class="tc-history">
-                <div class="th-title"><History :size="12" /> 改期轨迹（未新建重复任务）：</div>
+                <div class="th-title"><History :size="12" /> 改期记录：</div>
                 <div v-for="(h, idx) in task.rescheduleHistory" :key="idx" class="th-item tabular-nums">
                   原定 {{ h.oldDate }} → 原因：{{ h.reason }}（{{ h.updatedAt }}）
                 </div>
@@ -757,7 +747,7 @@ defineExpose({ openCreateModal, selectDay })
                   :disabled="!canOperateTask(task)"
                   @click="openRescheduleModal(task)"
                 >
-                  <CalendarClock :size="13" /> 改期（改原任务）
+                  <CalendarClock :size="13" /> 改期
                 </button>
                 <button
                   type="button"
@@ -769,7 +759,7 @@ defineExpose({ openCreateModal, selectDay })
                 </button>
               </template>
               <span v-else class="tc-done-hint">
-                <CheckCircle2 :size="13" /> 已同步回写档案时间线
+                <CheckCircle2 :size="13" /> 已办结
               </span>
 
               <button
@@ -778,7 +768,7 @@ defineExpose({ openCreateModal, selectDay })
                 class="crm-btn crm-btn-soft crm-btn-sm"
                 @click="store.openCompanyDrawer(task.targetId)"
               >
-                360 档案
+                客户档案
               </button>
             </div>
           </article>
@@ -791,8 +781,7 @@ defineExpose({ openCreateModal, selectDay })
       <div class="modal-card crm-card">
         <div class="modal-head">
           <div>
-            <h3>新建共用跟进日程</h3>
-            <p>同一对象同一事项若已有未结任务，系统将自动沿用原任务，绝不重复建单</p>
+            <h3>新建跟进日程</h3>
           </div>
           <button type="button" class="icon-close" @click="showCreateModal = false"><X :size="16" /></button>
         </div>
@@ -812,8 +801,8 @@ defineExpose({ openCreateModal, selectDay })
                   syncContactFromTarget()
                 "
               >
-                <option value="company">06 公司客户（按公司主档）</option>
-                <option value="lead">05 线索库（按个人主档）</option>
+                <option value="company">公司客户</option>
+                <option value="lead">线索联系人</option>
               </select>
             </label>
 
@@ -840,7 +829,7 @@ defineExpose({ openCreateModal, selectDay })
               <input v-model="createForm.contactName" type="text" class="crm-input" placeholder="如：Ella Park" />
             </label>
             <label class="field">
-              <span>任务类别（防重维度）</span>
+              <span>任务类别</span>
               <select v-model="createForm.taskCategory" class="crm-select">
                 <option value="常规跟进">常规跟进</option>
                 <option value="续费回访">续费回访</option>
@@ -893,7 +882,7 @@ defineExpose({ openCreateModal, selectDay })
 
         <div class="modal-foot">
           <button type="button" class="crm-btn crm-btn-outline" @click="showCreateModal = false">取消</button>
-          <button type="button" class="crm-btn crm-btn-primary" @click="submitCreateTask">保存并同步日程</button>
+          <button type="button" class="crm-btn crm-btn-primary" @click="submitCreateTask">保存日程</button>
         </div>
       </div>
     </div>
@@ -903,19 +892,15 @@ defineExpose({ openCreateModal, selectDay })
       <div class="modal-card crm-card">
         <div class="modal-head">
           <div>
-            <h3>改期日程（只更新原任务）</h3>
+            <h3>日程改期</h3>
             <p>
-              对象：{{ rescheduleTarget.targetName }} · 原定 {{ rescheduleTarget.dueDate }} {{ rescheduleTarget.dueTime }}
+              {{ rescheduleTarget.targetName }} · 原定 {{ rescheduleTarget.dueDate }} {{ rescheduleTarget.dueTime }}
             </p>
           </div>
           <button type="button" class="icon-close" @click="rescheduleTarget = null"><X :size="16" /></button>
         </div>
 
         <div class="modal-body">
-          <div class="rule-callout">
-            会议手写规则：改期直接更新当前任务的截止时间并留存原承诺日期与改期原因，<strong>绝不新建重复任务</strong>。
-          </div>
-
           <div class="form-row-2">
             <label class="field">
               <span>改期后日期 *</span>
@@ -928,7 +913,7 @@ defineExpose({ openCreateModal, selectDay })
           </div>
 
           <label class="field">
-            <span>改期原因（留痕必填）*</span>
+            <span>改期原因 *</span>
             <input
               v-model="rescheduleForm.reason"
               type="text"
@@ -970,20 +955,20 @@ defineExpose({ openCreateModal, selectDay })
 
         <div class="modal-body">
           <div class="field">
-            <span>本次沟通时间戳口径（会议手写双时间戳铁律）*</span>
+            <span>本次沟通情况 *</span>
             <div class="radio-cards">
               <label class="radio-card" :class="{ active: completeForm.commMode === 'inbound_effective' }">
                 <input v-model="completeForm.commMode" type="radio" value="inbound_effective" />
                 <div>
-                  <strong>客户实质回复 / 双向有效沟通</strong>
-                  <small>同时更新「最近联系时间」与「最近有效沟通时间」</small>
+                  <strong>客户已实质回复 / 双向沟通</strong>
+                  <small>更新最近联系与有效沟通时间</small>
                 </div>
               </label>
               <label class="radio-card" :class="{ active: completeForm.commMode === 'outbound_only' }">
                 <input v-model="completeForm.commMode" type="radio" value="outbound_only" />
                 <div>
                   <strong>单向发信 / 留言未接通</strong>
-                  <small>仅更新「最近联系时间」，绝不刷高有效沟通次数</small>
+                  <small>仅更新最近联系时间</small>
                 </div>
               </label>
             </div>
@@ -995,13 +980,13 @@ defineExpose({ openCreateModal, selectDay })
               v-model="completeForm.conclusion"
               rows="3"
               class="crm-textarea"
-              placeholder="记录客户真实反馈、障碍或推进结果（将实时同步写入客户档案时间线）..."
+              placeholder="记录本次沟通结果、客户反馈或推进情况..."
             />
           </label>
 
           <label class="next-toggle">
             <input v-model="completeForm.scheduleNext" type="checkbox" />
-            <span><strong>办结后另约下一次回访</strong>（满足“办结后另约才建新任务”规则）</span>
+            <span><strong>同时安排下一次回访</strong></span>
           </label>
 
           <div v-if="completeForm.scheduleNext" class="next-box">
@@ -1024,7 +1009,7 @@ defineExpose({ openCreateModal, selectDay })
 
         <div class="modal-foot">
           <button type="button" class="crm-btn crm-btn-outline" @click="completeTarget = null">取消</button>
-          <button type="button" class="crm-btn crm-btn-primary" @click="submitComplete">确认办结并同步</button>
+          <button type="button" class="crm-btn crm-btn-primary" @click="submitComplete">确认办结</button>
         </div>
       </div>
     </div>
