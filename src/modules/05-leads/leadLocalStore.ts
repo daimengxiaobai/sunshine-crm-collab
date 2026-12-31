@@ -1260,6 +1260,11 @@ export function useLeadsModuleStore() {
     visibility: '本人可见' | '授权团队'
     executeAction: '仅保存' | '注册邀约邮件' | '批量安排首联'
     templateName?: string
+    firstContactConfig?: {
+      dueDate: string
+      dueTime: string
+      taskTitle?: string
+    }
   }): LeadSegment | null {
     if (crm.currentUser.value.role === 'auditor') {
       notifyToast('权限拦截：审核岗不可发起客群邀约或批量派单', 'warning')
@@ -1336,18 +1341,28 @@ export function useLeadsModuleStore() {
     } else if (params.executeAction === '批量安排首联') {
       let createdCount = 0
       let reusedCount = 0
+      let skippedPoolCount = 0
+      const dueDate = params.firstContactConfig?.dueDate || getDynamicDateOffset(1)
+      const dueTime = params.firstContactConfig?.dueTime || '14:00'
+      const customPrefix = params.firstContactConfig?.taskTitle?.trim()
+
       matchedLeads.forEach((lead) => {
         if (isCompanyBlacklisted(lead.companyName)) return
+        // PDF P17 规则：未分配公海对象先认领或交主管指派，不直接派发给当前操作人
+        if (!lead.ownerName) {
+          skippedPoolCount += 1
+          return
+        }
         const res = crm.upsertSharedTask({
           targetType: 'lead',
           targetId: lead.id,
           targetName: `${lead.name} (${lead.companyName})`,
           contactName: lead.name,
           taskCategory: '线索首联',
-          title: `客群首联：${newSeg.name} · 联系 ${lead.name}`,
-          dueDate: getDynamicDateOffset(1),
-          dueTime: '14:00',
-          ownerName: lead.ownerName || crm.currentUser.value.name,
+          title: customPrefix ? `${customPrefix} · ${lead.name}` : `客群首联：${newSeg.name} · 联系 ${lead.name}`,
+          dueDate,
+          dueTime,
+          ownerName: lead.ownerName,
           sourceSegmentId: segId,
           sourceSegmentName: newSeg.name,
           note: `来自线索客群「${newSeg.name}」批量安排首联`,
@@ -1369,10 +1384,12 @@ export function useLeadsModuleStore() {
         newTasksCreated: createdCount,
         reusedTasksCount: reusedCount,
         snapshotLeadIds: matchedLeads.map((l) => l.id),
-        nextAdvice: `新建首联日程 ${createdCount} 项、沿用未结待办 ${reusedCount} 项，已同步至「01 My工作台 → 我的日程」。`,
+        nextAdvice: `新建首联日程 ${createdCount} 项、沿用未结待办 ${reusedCount} 项${skippedPoolCount ? `；另有 ${skippedPoolCount} 位公海未分配线索已按规则跳过（需先认领或主管指派）` : ''}。`,
       })
       pushBusEvent('05 线索库', '01 My工作台', crm.currentUser.value.name, `线索客群「${newSeg.name}」批量安排首联：新建 ${createdCount} 项、沿用 ${reusedCount} 项`)
-      notifyToast(`客群「${newSeg.name}」已批量安排首联：新建 ${createdCount} 项，沿用 ${reusedCount} 项！`)
+      notifyToast(
+        `客群「${newSeg.name}」已批量安排首联：新建 ${createdCount} 项，沿用 ${reusedCount} 项${skippedPoolCount ? `（${skippedPoolCount} 位公海未分配线索已跳过）` : ''}！`
+      )
     } else {
       newSeg.batches.push({
         batchId: `LBATCH-${Date.now().toString().slice(-6)}`,
@@ -1456,6 +1473,27 @@ export function useLeadsModuleStore() {
     seg.updatedAt = formatNowTimestamp()
     saveLocalState()
     notifyToast(seg.isArchived ? `已归档客群「${seg.name}」（原线索档案不受影响）` : `已恢复客群「${seg.name}」`, 'info')
+  }
+
+  // 分级删除规则（PDF P17）：有历史执行批次的客群禁止物理删除（仅可归档）；无执行批次的纯草稿/空副本允许创建人或主管删除
+  function canDeleteLeadSegment(seg: LeadSegment, user: StaffMember): boolean {
+    if (user.role === 'auditor') return false
+    const hasExecutedBatch = seg.batches.some((b) => b.actionType !== '仅保存')
+    if (hasExecutedBatch) return false
+    if (user.role === 'admin' || user.role === 'manager') return true
+    return seg.ownerName === user.name
+  }
+
+  function deleteLeadSegment(segId: string) {
+    const seg = localState.segments.find((s) => s.id === segId)
+    if (!seg) return
+    if (!canDeleteLeadSegment(seg, crm.currentUser.value)) {
+      notifyToast('保护拦截：该客群已有历史营销/派单批次或无权删除，请使用「归档」保留历史追溯', 'warning')
+      return
+    }
+    localState.segments = localState.segments.filter((s) => s.id !== segId)
+    saveLocalState()
+    notifyToast(`已删除草稿客群「${seg.name}」`, 'info')
   }
 
   function addMemberToStaticSegment(segId: string, leadId: string) {
@@ -1792,6 +1830,8 @@ export function useLeadsModuleStore() {
     renameLeadSegment,
     duplicateLeadSegment,
     toggleArchiveLeadSegment,
+    canDeleteLeadSegment,
+    deleteLeadSegment,
     addMemberToStaticSegment,
     removeMemberFromStaticSegment,
     convertLeadToCompany,
