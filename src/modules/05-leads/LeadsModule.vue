@@ -4,6 +4,7 @@ import {
   ArrowRightLeft,
   Building2,
   CalendarPlus,
+  FileSpreadsheet,
   Filter,
   FolderPlus,
   Layers,
@@ -21,6 +22,7 @@ import { useLeadsModuleStore } from './leadLocalStore'
 import LeadDetailDrawer from './components/LeadDetailDrawer.vue'
 import LeadConvertModal from './components/LeadConvertModal.vue'
 import LeadSegmentWorkspace from './components/LeadSegmentWorkspace.vue'
+import LeadExcelImportModal from './components/LeadExcelImportModal.vue'
 
 const crm = useCrmStore()
 const leadsStore = useLeadsModuleStore()
@@ -28,8 +30,9 @@ const leadsStore = useLeadsModuleStore()
 type SubView = 'directory' | 'segment_builder' | 'my_segments'
 const activeSubView = ref<SubView>('directory')
 
-type ScopeTab = 'mine' | 'all' | 'pool'
+type ScopeTab = 'mine' | 'all' | 'pool' | 'converted'
 const scopeTab = ref<ScopeTab>('mine')
+const showImportModal = ref(false)
 
 const filters = reactive({
   keyword: '',
@@ -84,6 +87,8 @@ const filteredLeads = computed(() => {
       if (lead.ownerName !== myName || lead.convertedCompanyId) return false
     } else if (scopeTab.value === 'pool') {
       if (lead.ownerName !== null || lead.convertedCompanyId) return false
+    } else if (scopeTab.value === 'converted') {
+      if (!lead.convertedCompanyId) return false
     }
 
     if (filters.source !== 'all' && profile.attribution.firstSource !== filters.source) return false
@@ -284,6 +289,14 @@ function submitCreateLead() {
         </div>
         <button
           v-if="!isAuditor"
+          class="crm-btn crm-btn-outline"
+          @click="showImportModal = true"
+        >
+          <FileSpreadsheet :size="15" />
+          Excel 批量导入
+        </button>
+        <button
+          v-if="!isAuditor"
           class="crm-btn crm-btn-primary"
           @click="showCreateModal = true"
         >
@@ -303,7 +316,7 @@ function submitCreateLead() {
 
     <!-- 主台账视图 -->
     <template v-else>
-      <!-- 核心统计卡（双计数原则：按人去重） -->
+      <!-- 核心统计卡（双计数原则：按人去重，同时作为统一范围切换入口） -->
       <section class="lm-stats-grid">
         <CrmStatCard
           label="我的线索（已认领未转化）"
@@ -338,28 +351,17 @@ function submitCreateLead() {
           label="已转为公司客户（溯源）"
           :value="stats.converted"
           unit="人"
-          hint="保留原线索编号与历史传承"
+          hint="点击筛选已转化线索，保留原编号与历史"
           clickable
-          @click="scopeTab = 'all'"
+          :active="scopeTab === 'converted'"
+          @click="scopeTab = 'converted'"
         />
       </section>
 
-      <!-- 范围切换 + 筛选工具条 -->
+      <!-- 批量操作条（勾选后出现）+ 筛选工具条 -->
       <section class="crm-card lm-toolbar-card">
-        <div class="lm-scope-row">
-          <div class="lm-scope-tabs">
-            <button :class="{ active: scopeTab === 'mine' }" @click="scopeTab = 'mine'">
-              我的线索 <span>{{ stats.mine }}</span>
-            </button>
-            <button :class="{ active: scopeTab === 'all' }" @click="scopeTab = 'all'">
-              所有线索 <span>{{ stats.all }}</span>
-            </button>
-            <button :class="{ active: scopeTab === 'pool' }" @click="scopeTab = 'pool'">
-              线索公海（可认领） <span>{{ stats.pool }}</span>
-            </button>
-          </div>
-
-          <div v-if="selectedIds.length > 0" class="lm-batch-bar">
+        <div v-if="selectedIds.length > 0" class="lm-scope-row">
+          <div class="lm-batch-bar">
             <span>已选 <strong>{{ selectedIds.length }}</strong> 人</span>
             <button class="crm-btn crm-btn-soft crm-btn-sm" @click="saveSelectedAsStaticSegment">
               <FolderPlus :size="13" />
@@ -712,6 +714,13 @@ function submitCreateLead() {
       :lead="activeLeadForConvert"
       @close="activeLeadForConvert = null"
       @converted="handleConverted"
+    />
+
+    <!-- Excel 批量导入线索弹窗 -->
+    <LeadExcelImportModal
+      v-if="showImportModal"
+      @close="showImportModal = false"
+      @imported="showImportModal = false"
     />
   </div>
 </template>
