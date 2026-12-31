@@ -413,6 +413,12 @@ function exportSegmentCsv(seg: LeadSegment) {
   URL.revokeObjectURL(url)
   crm.notifyToast(`已导出客群「${seg.name}」当前名单（${leads.length} 人，脱敏规则已自动生效）`)
 }
+
+// 查看当前实时成员名单弹窗（动态客群重算后可直接核对命中成员）
+const viewingLiveMembersSeg = ref<LeadSegment | null>(null)
+const viewingLiveMembers = computed(() =>
+  viewingLiveMembersSeg.value ? leadsStore.getSegmentLiveLeads(viewingLiveMembersSeg.value) : []
+)
 </script>
 
 <template>
@@ -770,6 +776,10 @@ function exportSegmentCsv(seg: LeadSegment) {
             </p>
           </div>
           <div class="lsw-seg-ops">
+            <button class="crm-btn crm-btn-outline crm-btn-sm" @click="viewingLiveMembersSeg = seg">
+              <Eye :size="12" />
+              当前成员 ({{ liveMatchedCount(seg) }})
+            </button>
             <button class="crm-btn crm-btn-outline crm-btn-sm" @click="toggleShowConditions(seg.id)">
               <Filter :size="12" />
               {{ expandedCondSegIds.includes(seg.id) ? '收起条件' : '建群条件' }}
@@ -1087,6 +1097,56 @@ function exportSegmentCsv(seg: LeadSegment) {
             确认派发 {{ execFirstContactAudit.assignedValid }} 项首联任务
           </button>
         </footer>
+      </div>
+    </div>
+
+    <!-- 当前实时成员名单弹窗 -->
+    <div v-if="viewingLiveMembersSeg" class="lsw-modal-backdrop" @click.self="viewingLiveMembersSeg = null">
+      <div class="lsw-modal crm-card">
+        <header class="lsw-modal-head">
+          <div>
+            <h3>当前命中成员名单 · {{ viewingLiveMembersSeg.name }}（{{ viewingLiveMembers.length }} 人）</h3>
+            <p>
+              {{
+                viewingLiveMembersSeg.segmentType === 'dynamic'
+                  ? '动态客群实时重算结果（点击任意线索可打开 360 档案）'
+                  : '固定客群当前有效成员名单（点击任意线索可打开 360 档案）'
+              }}
+            </p>
+          </div>
+          <button class="crm-btn crm-btn-outline crm-btn-sm" @click="viewingLiveMembersSeg = null">关闭</button>
+        </header>
+        <div class="lsw-modal-body">
+          <CrmEmptyState
+            v-if="viewingLiveMembers.length === 0"
+            title="当前无命中成员"
+            description="动态客群可能因成员已转化/注册而自动移出，或固定客群尚未添加成员。"
+          />
+          <div
+            v-for="lead in viewingLiveMembers"
+            :key="lead.id"
+            class="lsw-preview-row"
+            @click="emit('openLead', lead); viewingLiveMembersSeg = null"
+          >
+            <div class="lsw-pr-main">
+              <strong>{{ lead.name }}</strong>
+              <span class="lsw-pr-code">{{ lead.leadCode }}</span>
+              <span class="crm-badge" :class="lead.registerStatus === '已注册' ? 'crm-badge-teal' : 'crm-badge-neutral'">
+                {{ lead.registerStatus }}
+              </span>
+              <span class="crm-badge" :class="lead.mailStatus === '可发送' ? 'crm-badge-info' : 'crm-badge-danger'">
+                {{ lead.mailStatus }}
+              </span>
+              <span class="crm-badge crm-badge-neutral">
+                {{ lead.ownerName || '线索公海' }}
+              </span>
+            </div>
+            <p class="lsw-pr-sub">
+              {{ lead.title }} · {{ lead.companyName }} ({{ lead.country }}) · {{ lead.interestedMaterial }} ·
+              {{ maskSensitiveText(leadsStore.getLeadProfile(lead).email, leadsStore.shouldMaskLeadForUser(lead, crm.currentUser.value)) }}
+            </p>
+          </div>
+        </div>
       </div>
     </div>
   </div>
