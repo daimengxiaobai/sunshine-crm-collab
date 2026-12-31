@@ -1415,6 +1415,176 @@ export function useLeadsModuleStore() {
     return newSeg
   }
 
+  function getSegmentLiveLeads(seg: LeadSegment): SharedLeadSummary[] {
+    if (seg.segmentType === 'static') {
+      return seg.staticLeadIds
+        .map((id) => crm.state.leads.find((l) => l.id === id))
+        .filter((l): l is SharedLeadSummary => Boolean(l))
+    }
+    return evaluateLeadSegment(seg.conditions, seg.matchLogic)
+  }
+
+  function executeExistingLeadSegment(params: {
+    segId: string
+    executeAction: '注册邀约邮件' | '批量安排首联'
+    templateName?: string
+    firstContactConfig?: {
+      dueDate: string
+      dueTime: string
+      taskTitle?: string
+    }
+  }): boolean {
+    if (crm.currentUser.value.role === 'auditor') {
+      notifyToast('权限拦截：审核岗不可发起客群邮件营销或批量派单', 'warning')
+      return false
+    }
+    const seg = localState.segments.find((s) => s.id === params.segId)
+    if (!seg) return false
+    if (seg.isArchived) {
+      notifyToast('已归档客群不可直接执行，请先恢复为使用中客群', 'warning')
+      return false
+    }
+
+    const nowStr = formatNowTimestamp()
+    const matchedLeads = getSegmentLiveLeads(seg)
+    if (matchedLeads.length === 0) {
+      notifyToast(`客群「${seg.name}」当前无可命中线索，无法执行`, 'warning')
+      return false
+    }
+
+    // 按人去重 + 按邮箱去重，并剔除退订 / 退信 / 企业黑名单禁联地址
+    const seenEmails = new Set<string>()
+    const deliverableLeads: SharedLeadSummary[] = []
+    matchedLeads.forEach((lead) => {
+      if (lead.mailStatus !== '可发送') return
+      if (isCompanyBlacklisted(lead.companyName)) return
+      const profile = getLeadProfile(lead)
+      const email = profile.email.trim().toLowerCase()
+      if (!email || seenEmails.has(email)) return
+      seenEmails.add(email)
+      deliverableLeads.push(lead)
+    })
+
+    const waveNo = seg.batches.filter((b) => b.actionType !== '仅保存').length + 1
+
+    if (params.executeAction === '注册邀约邮件') {
+      if (deliverableLeads.length === 0) {
+        notifyToast(`客群「${seg.name}」当前无符合发送条件的有效邮箱（均已退订/退信/禁联或缺失）`, 'warning')
+        return false
+      }
+      const tplLabel = params.templateName || 'SUNSHINE 双语注册邀约函（标准版）'
+      deliverableLeads.forEach((lead) => {
+        const profile = getLeadProfile(lead)
+        profile.lastContactAt = nowStr
+        profile.timelines.unshift({
+          id: `lt-seg-${Date.now()}-${lead.id}`,
+          leadId: lead.id,
+          occurredAt: nowStr,
+          category: 'email',
+          direction: 'outbound_only',
+          actor: crm.currentUser.value.name,
+          title: `线索客群第 ${waveNo} 波次营销邮件：「${seg.name}」`,
+          summary: `[模板：${tplLabel}] 系统已向 ${profile.email} 发送营销/邀约邮件（已通过邮箱去重与退订/禁联拦截）。`,
+        })
+      })
+      seg.batches.unshift({
+        batchId: `LBATCH-${Date.now().toString().slice(-6)}`,
+        executedAt: nowStr,
+        actionType: '注册邀约邮件',
+        templateName: tplLabel,
+        matchedCount: matchedLeads.length,
+        dedupedDeliverableCount: deliverableLeads.length,
+        sentCount: deliverableLeads.length,
+        deliveredCount: deliverableLeads.length,
+        bouncedCount: 0,
+        repliedCount: 0,
+        registeredCount: 0,
+        newTasksCreated: 0,
+        reusedTasksCount: 0,
+        snapshotLeadIds: matchedLeads.map((l) => l.id),
+        nextAdvice: `第 ${waveNo} 波次：使用「${tplLabel}」按人命中 ${matchedLeads.length} 人，邮箱去重并剔除退订/黑名单后实发 ${deliverableLeads.length} 封。`,
+      })
+      seg.lastMatchedIds = matchedLeads.map((l) => l.id)
+      seg.updatedAt = nowStr
+      saveLocalState()
+      pushBusEvent(
+        '05 线索库',
+        '03 邮件',
+        crm.currentUser.value.name,
+        `已建客群「${seg.name}」发起第 ${waveNo} 波次邮件营销（命中 ${matchedLeads.length} 人，实发 ${deliverableLeads.length} 封）`
+      )
+      notifyToast(`客群「${seg.name}」第 ${waveNo} 波次邮件已发出：命中 ${matchedLeads.length} 人，去重实发 ${deliverableLeads.length} 封！`)
+      return true
+    }
+
+    // 批量安排首联
+    let createdCount = 0
+    let reusedCount = 0
+    let skippedPoolCount = 0
+    const dueDate = params.firstContactConfig?.dueDate || getDynamicDateOffset(1)
+    const dueTime = params.firstContactConfig?.dueTime || '14:00'
+    const customPrefix = params.firstContactConfig?.taskTitle?.trim()
+
+    matchedLeads.forEach((lead) => {
+      if (isCompanyBlacklisted(lead.companyName)) return
+      if (!lead.ownerName) {
+        skippedPoolCount += 1
+        return
+      }
+      const res = crm.upsertSharedTask({
+        targetType: 'lead',
+        targetId: lead.id,
+        targetName: `${lead.name} (${lead.companyName})`,
+        contactName: lead.name,
+        taskCategory: '线索首联',
+        title: customPrefix ? `${customPrefix} · ${lead.name}` : `客群首联：${seg.name} · 联系 ${lead.name}`,
+        dueDate,
+        dueTime,
+        ownerName: lead.ownerName,
+        sourceSegmentId: seg.id,
+        sourceSegmentName: seg.name,
+        note: `来自线索客群「${seg.name}」第 ${waveNo} 波次批量安排首联`,
+      })
+      if (res.created) createdCount += 1
+      else reusedCount += 1
+    })
+
+    if (createdCount === 0 && reusedCount === 0) {
+      notifyToast(`客群「${seg.name}」无已分配且未禁联的线索可派单（公海未分配 ${skippedPoolCount} 人已跳过）`, 'warning')
+      return false
+    }
+
+    seg.batches.unshift({
+      batchId: `LBATCH-${Date.now().toString().slice(-6)}`,
+      executedAt: nowStr,
+      actionType: '批量安排首联',
+      matchedCount: matchedLeads.length,
+      dedupedDeliverableCount: deliverableLeads.length,
+      sentCount: 0,
+      deliveredCount: 0,
+      bouncedCount: 0,
+      repliedCount: 0,
+      registeredCount: 0,
+      newTasksCreated: createdCount,
+      reusedTasksCount: reusedCount,
+      snapshotLeadIds: matchedLeads.map((l) => l.id),
+      nextAdvice: `第 ${waveNo} 波次：新建首联日程 ${createdCount} 项、沿用未结待办 ${reusedCount} 项${skippedPoolCount ? `；另有 ${skippedPoolCount} 位公海未分配线索已按规则跳过` : ''}。`,
+    })
+    seg.lastMatchedIds = matchedLeads.map((l) => l.id)
+    seg.updatedAt = nowStr
+    saveLocalState()
+    pushBusEvent(
+      '05 线索库',
+      '01 My工作台',
+      crm.currentUser.value.name,
+      `已建客群「${seg.name}」第 ${waveNo} 波次批量安排首联：新建 ${createdCount} 项、沿用 ${reusedCount} 项`
+    )
+    notifyToast(
+      `客群「${seg.name}」第 ${waveNo} 波次首联已派发：新建 ${createdCount} 项，沿用 ${reusedCount} 项${skippedPoolCount ? `（${skippedPoolCount} 位公海未分配线索已跳过）` : ''}！`
+    )
+    return true
+  }
+
   function refreshDynamicLeadSegment(segId: string) {
     const seg = localState.segments.find((s) => s.id === segId)
     if (!seg || seg.segmentType !== 'dynamic') return
@@ -1826,6 +1996,8 @@ export function useLeadsModuleStore() {
     addLeadTag,
     removeLeadTag,
     saveLeadSegmentAndExecute,
+    getSegmentLiveLeads,
+    executeExistingLeadSegment,
     refreshDynamicLeadSegment,
     renameLeadSegment,
     duplicateLeadSegment,
